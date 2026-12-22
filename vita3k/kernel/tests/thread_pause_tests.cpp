@@ -41,7 +41,7 @@ struct ThreadPauseTest : testing::TestWithParam<bool> {
         ASSERT_TRUE(init(mem, false));
         kernel = std::make_unique<KernelState>();
         kernel->obj_store.create<SysmemState>();
-        ASSERT_TRUE(kernel->init(mem, [](CPUState &, uint32_t, SceUID) { return 0; }, true, GetParam()));
+        ASSERT_TRUE(kernel->init(mem, [](CPUState &, uint32_t, SceUID) { return CallResult{}; }, true, GetParam()));
         function = alloc(mem, GUEST_PAGE_SIZE, "function");
         ASSERT_TRUE(function);
         // bx lr
