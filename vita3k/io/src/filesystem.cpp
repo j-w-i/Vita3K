@@ -237,12 +237,10 @@ bool stat_host(const fs::path &path, HostStat &stat) {
 }
 
 int set_host_times(const fs::path &path, const std::optional<HostTime> created, const std::optional<HostTime> accessed, const std::optional<HostTime> modified) {
-    if (created) {
-        if (const int error = set_creation_time(path, *created); error != 0)
-            return error;
-    }
-    if (!accessed && !modified)
-        return 0;
+#ifdef __APPLE__
+    struct ::stat entry;
+    const bool keep_created = modified && !created && ::stat(path.c_str(), &entry) == 0;
+#endif
     timespec times[2]{};
     times[0].tv_nsec = UTIME_OMIT;
     times[1].tv_nsec = UTIME_OMIT;
@@ -250,6 +248,15 @@ int set_host_times(const fs::path &path, const std::optional<HostTime> created, 
         times[0] = to_timespec(*accessed);
     if (modified)
         times[1] = to_timespec(*modified);
-    return utimensat(AT_FDCWD, path.c_str(), times, 0) == 0 ? 0 : errno;
+    if ((accessed || modified) && utimensat(AT_FDCWD, path.c_str(), times, 0) != 0)
+        return errno;
+    // The creation time goes last, since macOS moves it back to a modification time before it
+    if (created)
+        return set_creation_time(path, *created);
+#ifdef __APPLE__
+    if (keep_created && *modified < from_timespec(entry.st_birthtimespec))
+        return set_creation_time(path, from_timespec(entry.st_birthtimespec));
+#endif
+    return 0;
 }
 #endif
