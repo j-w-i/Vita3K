@@ -144,16 +144,23 @@ struct MJpegDecoderOptions {
     int downscale_ratio;
 };
 
+enum class MjpegResult { Picture,
+    InvalidStream,
+    Unsupported,
+    BufferTooSmall };
+
 struct MjpegDecoderState : public DecoderState {
     bool use_standard_decoder = false;
     int downscale_ratio = 1;
 
-    MJpegPitch pitch[4];
+    MJpegPitch pitch[4]{};
 
     DecoderColorSpace color_space_out;
 
     bool send(const uint8_t *data, uint32_t size) override;
     bool receive(uint8_t *data, DecoderSize *size) override;
+    // Writes nothing if the picture takes more than capacity bytes. Its size and pitch are given even then.
+    MjpegResult receive(uint8_t *data, uint32_t capacity, DecoderSize *size);
     void configure(void *options);
     void get_pitch_info(MJpegPitch pitch[4]);
     DecoderColorSpace get_color_space();
@@ -294,7 +301,8 @@ struct PlayerState {
 };
 
 void convert_rgb_to_yuv(const uint8_t *rgba, uint8_t *yuv, uint32_t width, uint32_t height, const DecoderColorSpace color_space, bool is_bgra, int32_t in_pitch);
-void convert_yuv_to_rgb(const uint8_t *yuv, uint8_t *rgba, uint32_t frame_width, const DecoderColorSpace color_space, bool is_bgra, MJpegPitch pitch[4]);
+// False if the color space can't be converted. full_range tells JPEG's luma of 0 to 255 from BT.601's of 16 to 235.
+bool convert_yuv_to_rgb(const uint8_t *yuv, uint8_t *rgba, uint32_t frame_width, const DecoderColorSpace color_space, bool is_bgra, bool full_range, const MJpegPitch pitch[4]);
 int convert_yuv_to_jpeg(const uint8_t *yuv, uint8_t *jpeg, uint32_t width, uint32_t height, uint32_t max_size, const DecoderColorSpace color_space, int32_t compress_ratio);
 void copy_yuv_data_from_frame(AVFrame *frame, uint8_t *dest, const uint32_t width, const uint32_t height, bool is_p3);
 void calculate_pitch_info(uint32_t width, uint32_t height, int downscale_ratio, DecoderColorSpace color_space, bool use_standard_decoder, MJpegPitch output_pitch[4]);

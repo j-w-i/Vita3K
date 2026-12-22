@@ -20,6 +20,7 @@ if(NOT ANDROID)
     add_executable(
         codec-tests
         tests/bit_writer.h
+        tests/mjpeg_tests.cpp
         tests/mp3_tests.cpp
     )
 
