@@ -427,7 +427,7 @@ public:
         if (!renderer.features.enable_memory_mapping || renderer.mapping_method != MappingMethod::ExernalHost)
             return;
         // No mapping comes or goes until they are made again. The lock is taken before the ones of the blocks.
-        lock = std::unique_lock(emuenv.gxm.gpu_mem_blocks_mutex);
+        lock = ThreadState::lock_releasing_core(emuenv.gxm.gpu_mem_blocks_mutex);
         const MemBlockRef block = ref_cast<MemBlock>(emuenv.kernel.objects.find_openable(name));
         if (!block || !alias_moves_memory(emuenv.mem, block->mapped_base()))
             return;

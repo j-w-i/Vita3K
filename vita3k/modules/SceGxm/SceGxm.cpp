@@ -1379,7 +1379,7 @@ void init_compat_mask(EmuEnvState &emuenv, SceUID thread_id) {
 // the app. False for a UID with no block, a block of a type the driver doesn't take, one the app
 // mapped with sceGxmMapMemory and one registered already.
 static bool register_memblock(EmuEnvState &emuenv, SceUID uid, SceUInt32 restoreMapping) {
-    const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+    const auto guard = ThreadState::lock_releasing_core(emuenv.gxm.gpu_mem_blocks_mutex);
     auto &blocks = emuenv.gxm.gpu_mem_blocks;
     if (std::ranges::contains(blocks, uid, &GpuMemBlock::inputUid))
         return false;
@@ -1413,7 +1413,7 @@ static bool register_memblock(EmuEnvState &emuenv, SceUID uid, SceUInt32 restore
 // Unregisters a block from the GPU driver, which gives its lock ref back. A block it took away from
 // the app is mapped for the app again, unless the app freed it meanwhile.
 static void unregister_memblock(EmuEnvState &emuenv, SceUID uid) {
-    const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+    const auto guard = ThreadState::lock_releasing_core(emuenv.gxm.gpu_mem_blocks_mutex);
     auto &blocks = emuenv.gxm.gpu_mem_blocks;
     const auto registered = std::ranges::find(blocks, uid, &GpuMemBlock::inputUid);
     if (registered == blocks.end())
@@ -1498,7 +1498,7 @@ static std::optional<uint32_t> map_gpu_range(EmuEnvState &emuenv, SceUID thread_
         return std::nullopt;
 
     // The checks and the insertion are under the lock, so no block registration comes between them
-    const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+    const auto guard = ThreadState::lock_releasing_core(emuenv.gxm.gpu_mem_blocks_mutex);
     // It keeps the block that holds the base with a lock ref
     auto lock = lock_block_at(*emuenv.kernel.obj_store.get<SysmemState>(), address);
     if (!lock)
@@ -1548,7 +1548,7 @@ static std::optional<uint32_t> map_gpu_range(EmuEnvState &emuenv, SceUID thread_
 
 // Unmaps what a heap for the GPU has at a base. False when it has no mapping there.
 static bool unmap_gpu_range(EmuEnvState &emuenv, GpuHeap heap, Address base) {
-    const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+    const auto guard = ThreadState::lock_releasing_core(emuenv.gxm.gpu_mem_blocks_mutex);
     auto &mappings = emuenv.gxm.memory_mapped_regions;
     if (std::ranges::none_of(mappings, [&](const MemoryMapInfo &mapped) { return mapped.base == base && mapped.heap == heap; }))
         return false;
@@ -2840,7 +2840,7 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
         uint32_t region_left = UINT32_MAX;
         if (sizes.at(i) == SCE_GXM_MAX_UB_IN_FLOAT_UNIT) {
             // Bound the size by the mapping that holds the address
-            const std::lock_guard<std::mutex> guard(gxm.gpu_mem_blocks_mutex);
+            const auto guard = ThreadState::lock_releasing_core(gxm.gpu_mem_blocks_mutex);
             const auto region = std::ranges::find_if(gxm.memory_mapped_regions, [&](const MemoryMapInfo &mapped) { return mapped.heap == GpuHeap::Memory && address - mapped.base < mapped.size; });
             if (region != gxm.memory_mapped_regions.end()) {
                 region_left = region->size - (address - region->base);
@@ -5759,7 +5759,7 @@ EXPORT(int, sceGxmTerminate) {
     gxm::destroy_all_render_targets(emuenv, false);
     // The mappings the app left go with libgxm
     {
-        const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+        const auto guard = ThreadState::lock_releasing_core(emuenv.gxm.gpu_mem_blocks_mutex);
         while (!emuenv.gxm.memory_mapped_regions.empty())
             remove_mapping(emuenv, std::prev(emuenv.gxm.memory_mapped_regions.end()));
     }

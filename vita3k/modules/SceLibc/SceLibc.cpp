@@ -253,6 +253,8 @@ EXPORT(int, __cxa_guard_acquire, uint32_t *guard) {
         if ((value & guard_in_progress) != 0) {
             // Another thread is constructing the object. Wait for it to finish
             // before deciding whether initialization is now complete.
+            // It may need this thread's core for that.
+            ThreadState::release_core();
             std::this_thread::yield();
             continue;
         }
