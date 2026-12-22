@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <mem/functions.h>
+#include <mem/host_access.h>
 #include <mem/ptr.h>
 #include <mem/state.h>
 #include <mem/util.h>
@@ -92,6 +93,14 @@ TEST_P(SharedMemoryTest, both_views_show_the_same_bytes) {
     host(third + 6)[0] = 0x55;
     EXPECT_EQ(host(original + 6)[0], 0x55);
     EXPECT_EQ(host(alias + 6)[0], 0x55);
+}
+
+TEST_P(SharedMemoryTest, the_other_views_of_an_address) {
+    EXPECT_EQ(other_views(mem, original + 5), std::vector<Address>{ alias + 5 });
+    EXPECT_EQ(other_views(mem, alias + size - 1), std::vector<Address>{ original + size - 1 });
+    EXPECT_TRUE(other_views(mem, alias + size).empty());
+    deallocate(mem, alias);
+    EXPECT_TRUE(other_views(mem, original).empty());
 }
 
 TEST_P(SharedMemoryTest, permissions_are_per_view) {
@@ -361,4 +370,59 @@ TEST_P(SharedExternalTest, a_mapping_goes_on_when_its_original_is_freed) {
     EXPECT_EQ(host(original)[0], 0x41);
     deallocate(mem, alias);
     EXPECT_EQ(host(original)[0], 0x41);
+}
+
+// The renderer moves the memory of a block that the GPU has mapped ahead of its first alias
+TEST_P(SharedMemoryTest, memory_moves_once_ahead_of_its_alias) {
+    const Address other = alloc(mem, size, "other", size);
+    host(other)[1] = 0x77;
+    protect(other, size, MemPerm::ReadOnly);
+    EXPECT_EQ(alias_moves_memory(mem, other), !GetParam());
+    prepare_alias(mem, other, size);
+    EXPECT_FALSE(alias_moves_memory(mem, other));
+    EXPECT_EQ(host(other)[1], 0x77);
+    host(other)[2] = 0x78;
+    EXPECT_EQ(ended, 1);
+
+    original = other;
+    const Address second = open(MemPerm::ReadWrite);
+    ASSERT_NE(second, 0u);
+    EXPECT_EQ(host(second)[1], 0x77);
+    EXPECT_EQ(host(second)[2], 0x78);
+    // Memory with only one view goes like any other
+    const Address single = alloc(mem, size, "single", size);
+    prepare_alias(mem, single, size);
+    deallocate(mem, single);
+    EXPECT_FALSE(is_valid_addr(mem, single));
+}
+
+// With a GPU driver that doesn't import shared pages, memory stays where it is
+TEST_P(SharedMemoryTest, pages_the_gpu_cannot_use_are_not_shared) {
+    deinit_mem(mem);
+    void *piece = nullptr;
+    check_shared_memory([&](void *memory, size_t) {
+        piece = memory;
+        static_cast<uint8_t *>(memory)[0] = 1;
+        return false;
+    });
+    EXPECT_TRUE(piece);
+    ASSERT_TRUE(init(mem, GetParam()));
+    original = alloc(mem, size, "original", size);
+    EXPECT_FALSE(alias_moves_memory(mem, original));
+    EXPECT_EQ(open(MemPerm::ReadWrite) != 0, GetParam());
+    host(original)[0] = 1;
+    // The next app can have another renderer
+    deinit_mem(mem);
+    ASSERT_TRUE(init(mem, GetParam()));
+    original = alloc(mem, size, "original", size);
+    EXPECT_NE(open(MemPerm::ReadWrite), 0u);
+}
+
+// A check of a range holds as long as nothing changed what the guest may do
+TEST_P(SharedMemoryTest, the_access_version_follows_the_pages) {
+    const uint64_t version = guest_access_version();
+    host(original)[3] = 1;
+    EXPECT_EQ(guest_access_version(), version);
+    unmap_from_guest(mem, original, size);
+    EXPECT_NE(guest_access_version(), version);
 }
