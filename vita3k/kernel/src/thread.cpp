@@ -433,6 +433,9 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         if (result) {
             finish_call(*result);
             result.reset();
+        } else {
+            // A context written in a hold with no call left to end goes to the guest code as it is
+            vm_context_written = false;
         }
         const bool step = step_requested;
 
@@ -467,13 +470,17 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
             after_kernel_call = false;
             debugger_stop = kernel.debugger.takes_breakpoint(cpu->get_pc());
             // The guest's own is a fault
-            if (!debugger_stop)
+            if (!debugger_stop) {
                 guest_fault(exit);
+                debugger_stop = step;
+            }
             break;
         case GuestExit::Kind::fault:
             // The loop top then holds this thread or ends it
             after_kernel_call = false;
             guest_fault(exit);
+            // The debugger's step is over, also for a VM thread, which waits for the app to resume it
+            debugger_stop = step;
             break;
         }
         // A host fault on protected guest memory, in guest code or in the import's host code
@@ -520,8 +527,12 @@ std::optional<uint32_t> ThreadState::run_host(std::unique_lock<std::mutex> &lock
 std::optional<uint32_t> ThreadState::enter_guest(std::unique_lock<std::mutex> &lock, CPUContext ctx, Address fn, std::initializer_list<uint32_t> args) {
     ctx.place_call(mem, fn, cpu->return_pc, args);
     cpu->set_context(ctx);
+    // A context written in the kernel call around this one is for the end of that call
+    const bool outer_written = std::exchange(vm_context_written, false);
     // A call runs inside a kernel call, so a hold before its first instruction finds the thread there
-    return run_guest(lock, true);
+    const std::optional<uint32_t> returned = run_guest(lock, true);
+    vm_context_written = outer_written;
+    return returned;
 }
 
 std::optional<uint32_t> ThreadState::call_guest(Address fn, std::initializer_list<uint32_t> args) {
