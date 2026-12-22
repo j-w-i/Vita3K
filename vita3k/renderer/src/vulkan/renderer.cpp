@@ -28,6 +28,8 @@
 #include <config/state.h>
 #include <config/version.h>
 #include <display/state.h>
+#include <mem/functions.h>
+#include <mem/host_access.h>
 #include <shader/spirv_recompiler.h>
 #include <util/align.h>
 #include <util/android_driver.h>
@@ -1098,6 +1100,20 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
 
     LOG_INFO("Using the following memory mapping method: {}", mapping_string[static_cast<int>(mapping_method)]);
 
+    if (mapping_method == MappingMethod::ExernalHost) {
+        // AMD's driver on Linux only imports private memory, so there an opened memory block can't have pages
+        // that it shares with its original
+        check_shared_memory([this](void *memory, size_t size) {
+            const vk::DeviceMemory imported = import_host_memory(memory, size);
+            if (!imported) {
+                LOG_WARN("The GPU driver doesn't import shared memory, so an opened memory block has the address of its original");
+                return false;
+            }
+            device.freeMemory(imported);
+            return true;
+        });
+    }
+
 #if defined(__linux__) && !defined(__ANDROID__) // According to my tests (Macdu), mprotect on buffers (mapped with external memory host) only works with Nvidia drivers
     surface_cache.can_mprotect_mapped_memory = mapping_method == MappingMethod::DoubleBuffer
         || std::string_view(physical_device_properties.deviceName).contains("NVIDIA");
@@ -1416,6 +1432,54 @@ void VKState::set_screen_filter(const std::string_view &filter) {
     renderer::send_single_command(*this, nullptr, renderer::CommandOpcode::SetScreenFilter, false, new std::string(filter));
 }
 
+vk::DeviceMemory VKState::import_host_memory(void *host_address, size_t size) {
+    uint32_t host_mem_types = 0;
+    try {
+        host_mem_types = device.getMemoryHostPointerPropertiesEXT(vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT, host_address).memoryTypeBits;
+    } catch (const vk::SystemError &e) {
+        LOG_ERROR("The GPU doesn't take the host memory: {}", e.what());
+    }
+    if (host_mem_types == 0)
+        return nullptr;
+
+    const auto find_mem_type_with_flag = [&](const vk::MemoryPropertyFlags flags) {
+        for (uint32_t types = host_mem_types; types != 0; types &= types - 1) {
+            const int type = std::countr_zero(types);
+            if ((physical_device_memory.memoryTypes[type].propertyFlags & flags) == flags)
+                return type;
+        }
+        return -1;
+    };
+
+    // first try to find a memory that is both coherent and cached
+    int mapped_memory_type = find_mem_type_with_flag(vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached);
+    if (mapped_memory_type == -1)
+        // then only coherent (lower performance)
+        mapped_memory_type = find_mem_type_with_flag(vk::MemoryPropertyFlagBits::eHostCoherent);
+
+    if (mapped_memory_type == -1) {
+        LOG_CRITICAL_ONCE("No coherent memory available for memory mapping, this may be caused by an old driver!");
+        mapped_memory_type = std::countr_zero(host_mem_types);
+    }
+
+    vk::StructureChain<vk::MemoryAllocateInfo, vk::ImportMemoryHostPointerInfoEXT, vk::MemoryAllocateFlagsInfo> alloc_info{
+        vk::MemoryAllocateInfo{
+            .allocationSize = size,
+            .memoryTypeIndex = static_cast<uint32_t>(mapped_memory_type) },
+        vk::ImportMemoryHostPointerInfoEXT{
+            .handleType = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,
+            .pHostPointer = host_address },
+        vk::MemoryAllocateFlagsInfo{
+            .flags = vk::MemoryAllocateFlagBits::eDeviceAddress }
+    };
+    try {
+        return device.allocateMemory(alloc_info.get());
+    } catch (const vk::SystemError &e) {
+        LOG_ERROR("The GPU can't import the host memory: {}", e.what());
+        return nullptr;
+    }
+}
+
 bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
     assert(features.enable_memory_mapping);
     // the address should be 4K aligned
@@ -1587,52 +1651,10 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
 
     case MappingMethod::ExernalHost: {
         void *host_address = address.get(mem);
-        auto host_mem_props = device.getMemoryHostPointerPropertiesEXT(vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT, host_address);
-        assert(host_mem_props.memoryTypeBits != 0);
-
-        int mapped_memory_type = -1;
-        auto find_mem_type_with_flag = [&](const vk::MemoryPropertyFlags flags) {
-            uint32_t host_mem_types = host_mem_props.memoryTypeBits;
-            while (host_mem_types != 0) {
-                // try to find a cached memory type
-                mapped_memory_type = std::countr_zero(host_mem_types);
-                host_mem_types -= (1 << mapped_memory_type);
-
-                if ((physical_device_memory.memoryTypes[mapped_memory_type].propertyFlags & flags) == flags)
-                    return;
-            }
-
-            mapped_memory_type = -1;
-        };
-
-        // first try to find a memory that is both coherent and cached
-        find_mem_type_with_flag(vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached);
-        if (mapped_memory_type == -1)
-            // then only coherent (lower performance)
-            find_mem_type_with_flag(vk::MemoryPropertyFlagBits::eHostCoherent);
-
-        if (mapped_memory_type == -1) {
-            LOG_CRITICAL_ONCE("No coherent memory available for memory mapping, this may be caused by an old driver!");
-            mapped_memory_type = std::countr_zero(host_mem_props.memoryTypeBits);
-        }
-
-        vk::StructureChain<vk::MemoryAllocateInfo, vk::ImportMemoryHostPointerInfoEXT, vk::MemoryAllocateFlagsInfo> alloc_info{
-            vk::MemoryAllocateInfo{
-                .allocationSize = size,
-                .memoryTypeIndex = static_cast<uint32_t>(mapped_memory_type) },
-            vk::ImportMemoryHostPointerInfoEXT{
-                .handleType = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,
-                .pHostPointer = host_address },
-            vk::MemoryAllocateFlagsInfo{
-                .flags = vk::MemoryAllocateFlagBits::eDeviceAddress }
-        };
-        vk::DeviceMemory device_memory;
-        try {
-            device_memory = device.allocateMemory(alloc_info.get());
-        } catch (const vk::SystemError &e) {
-            // AMD's driver on Linux only takes private memory, not the one of a block that was opened with
-            // sceKernelOpenMemBlock. The GPU then sees what the memory holds now.
-            LOG_ERROR("The GPU can't use the memory at {} directly, later writes to it are not seen: {}", log_hex(address.address()), e.what());
+        const vk::DeviceMemory device_memory = import_host_memory(host_address, size);
+        if (!device_memory) {
+            // The GPU then sees what the memory holds now
+            LOG_ERROR("The GPU can't use the memory at {} directly, later writes to it are not seen", log_hex(address.address()));
             vkutil::Buffer buffer(size + KiB(4));
             buffer.init_buffer(mapped_memory_flags, vkutil::vma_mapped_alloc);
             memcpy(buffer.mapped_data, host_address, size);
@@ -1751,6 +1773,66 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
         break;
     }
     mapped_memories.erase(ite);
+}
+
+void VKState::move_memory(MemState &mem, const MemoryMove &request) {
+    // Open command buffers have the buffers of the mappings in them, so they are submitted first
+    for (VKContext *const context : contexts) {
+        if (!context->is_recording)
+            continue;
+        if (context->in_renderpass)
+            context->stop_render_pass();
+        VKRenderTarget &target = *context->render_target;
+        const auto width = target.width;
+        const auto height = target.height;
+        context->stop_recording({}, {});
+        // The scene goes on, and only its end changes the size back
+        target.width = width;
+        target.height = height;
+        context->start_recording();
+        context->scene_timestamp++;
+    }
+
+    std::vector<uintptr_t> old_addresses;
+    for (const auto &[base, size] : request.mappings) {
+        old_addresses.push_back(get_matching_device_address(base));
+        unmap_memory(mem, Ptr<void>(base));
+        // A draw since the app's thread ended them can have protected the memory again, and a driver may
+        // not take protected pages
+        end_protections(mem, base, size);
+    }
+    request.move();
+    for (const auto &[base, size] : request.mappings)
+        map_memory(mem, Ptr<void>(base), size);
+
+    // What the contexts found in the old mappings and use for the next draws. A new mapping can be where
+    // another old one was, so the addresses change together at the end.
+    std::vector<std::pair<uintptr_t *, uintptr_t>> moved_uniforms;
+    for (size_t i = 0; i < request.mappings.size(); i++) {
+        const auto [base, size] = request.mappings[i];
+        const uintptr_t new_address = get_matching_device_address(base);
+        for (VKContext *const context : contexts) {
+            const auto update = [&](auto &block) {
+                for (int index = 0; index < static_cast<int>(std::size(block.buffer_addresses)); index++) {
+                    const uintptr_t offset = block.buffer_addresses[index] - old_addresses[i];
+                    if (offset < size)
+                        moved_uniforms.push_back({ &block.buffer_addresses[index], new_address + offset });
+                }
+            };
+            update(context->curr_vert_ublock);
+            update(context->curr_frag_ublock);
+            for (auto &[address, buffer] : context->visibility_buffers) {
+                if (address - base < size)
+                    std::tie(buffer.gpu_buffer, buffer.buffer_offset) = get_matching_mapping(Ptr<void>(address));
+            }
+        }
+    }
+    for (const auto &[address, moved] : moved_uniforms)
+        *address = moved;
+    for (VKContext *const context : contexts) {
+        context->curr_vert_ublock.changed = true;
+        context->curr_frag_ublock.changed = true;
+    }
 }
 
 std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> address) {
