@@ -85,3 +85,24 @@ endif()
 if(TRACY_ENABLE_ON_CORE_COMPONENTS)
 	target_link_libraries(renderer PRIVATE tracy)
 endif()
+
+if(NOT ANDROID)
+	# the texture conversions do not need the rest of the emulator, which the renderer library depends on
+	add_executable(
+		renderer-tests
+		tests/texture_tests.cpp
+
+		src/gl/texture_formats.cpp
+		src/texture/cache.cpp
+		src/texture/format.cpp
+		src/texture/palette.cpp
+		src/texture/pvrt-dec.cpp
+		src/texture/replacement.cpp
+		src/texture/yuv.cpp
+		src/vulkan/gxm_to_vulkan.cpp
+	)
+
+	target_include_directories(renderer-tests PRIVATE $<TARGET_PROPERTY:renderer,INCLUDE_DIRECTORIES>)
+	target_link_libraries(renderer-tests PRIVATE ddspp ffmpeg glutil googletest gxm mem shader stb threads util vkutil xxHash::xxhash)
+	add_test(NAME renderer COMMAND renderer-tests)
+endif()

@@ -25,6 +25,8 @@
 #include <cstring>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -57,6 +59,7 @@ static std::string get_error_msg() {
 constexpr ULONG RESERVE_PLACEHOLDER = 0x00040000;
 constexpr ULONG REPLACE_PLACEHOLDER = 0x00004000;
 constexpr ULONG PRESERVE_PLACEHOLDER = 0x00000002;
+constexpr ULONG COALESCE_PLACEHOLDERS = 0x00000001;
 
 struct PlaceholderApi {
     using VirtualAlloc2Func = PVOID(WINAPI *)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, void *, ULONG);
@@ -186,12 +189,43 @@ SharedPages::~SharedPages() {
         CloseHandle(section);
 }
 
-// Shows the section at reserved or committed memory, which is lost. Leaves the memory reserved when
-// the host can't.
+// Makes reserved or committed memory, which is lost, one placeholder. When the host can't, the parts it
+// did get to are reserved again.
+static bool make_placeholder(uint8_t *start, size_t size) {
+    // A view that is gone leaves an allocation of its own, so the range can be in several
+    std::vector<std::pair<uint8_t *, size_t>> parts;
+    const bool ok = for_each_allocation(start, size, [&](uint8_t *part, size_t part_size) {
+        // Part of a reservation only goes back to a placeholder with Windows' newer memory manager, so
+        // this fails, and changes nothing, where it doesn't
+        if (!VirtualFree(part, part_size, MEM_RELEASE | PRESERVE_PLACEHOLDER))
+            return false;
+        parts.emplace_back(part, part_size);
+        return true;
+    });
+    // Only two or more join
+    if (ok && (parts.size() == 1 || VirtualFree(start, size, MEM_RELEASE | COALESCE_PLACEHOLDERS)))
+        return true;
+    for (const auto &[part, part_size] : parts)
+        LOG_CRITICAL_IF(!reserve_placeholder(part, part_size), "VirtualAlloc2 failed: {}", get_error_msg());
+    return false;
+}
+
+// Whether all the pages have memory
+static bool is_committed(uint8_t *start, size_t size) {
+    uint8_t *const end = start + size;
+    while (start < end) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (!VirtualQuery(start, &info, sizeof(info)) || info.State != MEM_COMMIT)
+            return false;
+        start = static_cast<uint8_t *>(info.BaseAddress) + info.RegionSize;
+    }
+    return true;
+}
+
+// Shows the section at reserved or committed memory, which is lost. Leaves the memory reserved, or parts of
+// it as they were, when the host can't.
 static bool map_section(void *section, uint8_t *start, size_t size) {
-    // Part of a reservation only goes back to a placeholder with Windows' newer memory manager, so
-    // this fails, and changes nothing, where it doesn't
-    if (!VirtualFree(start, size, MEM_RELEASE | PRESERVE_PLACEHOLDER))
+    if (!make_placeholder(start, size))
         return false;
     if (placeholder_api().map_view(section, GetCurrentProcess(), start, 0, size, REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0)) {
         protect(start, size, MemPerm::None);
@@ -217,8 +251,7 @@ bool SharedPages::create(uint8_t *start, size_t new_size) {
     std::memcpy(copy, start, size);
     const bool mapped = map_section(section, start, size);
     // The placeholder calls can fail once the old pages are gone, and the contents go back then
-    MEMORY_BASIC_INFORMATION info{};
-    if (!mapped && VirtualQuery(start, &info, sizeof(info)) && info.State != MEM_COMMIT && commit(start, size))
+    if (!mapped && !is_committed(start, size) && commit(start, size) && protect(start, size, MemPerm::ReadWrite))
         std::memcpy(start, copy, size);
     UnmapViewOfFile(copy);
     return mapped;

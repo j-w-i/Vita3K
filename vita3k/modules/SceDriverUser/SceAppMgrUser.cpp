@@ -99,13 +99,6 @@ EXPORT(int, sceAppMgrAddContMount) {
     return UNIMPLEMENTED();
 }
 
-// Notes that the app has the mount point, false when it had it already
-static bool add_mount(EmuEnvState &emuenv, const std::string_view mount_point) {
-    app::GuestAppState &guest = emuenv.app.guest;
-    const std::lock_guard<std::mutex> lock(guest.mounts_mutex);
-    return guest.mounts.emplace(mount_point).second;
-}
-
 // Ends a mount, false when nothing is mounted there
 static bool remove_mount(EmuEnvState &emuenv, const std::string_view mount_point) {
     app::GuestAppState &guest = emuenv.app.guest;
@@ -159,7 +152,7 @@ EXPORT(int, sceAppMgrAppDataMount, int mountId, Ptr<char> mountPoint) {
     if (point.empty())
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
     // A second mount gives the name of the first one
-    if (!add_mount(emuenv, point))
+    if (!emuenv.app.guest.add_mount(point))
         return RET_ERROR(SCE_APPMGR_ERROR_ALREADY_MOUNTED);
     return 0;
 }
@@ -818,7 +811,7 @@ EXPORT(int, sceAppMgrSaveDataMount, Ptr<const SceAppMgrSaveDataMountParam> param
     if (const SceInt32 error = copy_sized_block(emuenv.mem, param, block); error < 0)
         return RET_ERROR(error);
     emuenv.io.device_paths.savedata1 = emuenv.io.device_paths.savedata0;
-    add_mount(emuenv, "savedata1:");
+    emuenv.app.guest.add_mount("savedata1:");
     return STUBBED("savedata1: is the app's own save data");
 }
 
@@ -1038,7 +1031,7 @@ EXPORT(int, sceAppMgrWorkDirMount, int mountId, Ptr<char> mountPoint) {
     if (!copy_to_guest(emuenv.mem, mountPoint.address(), point.data(), static_cast<uint32_t>(point.size() + 1)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     // An unmount of a longer name only has its first 15 characters
-    add_mount(emuenv, point.substr(0, 15));
+    emuenv.app.guest.add_mount(point.substr(0, 15));
     return STUBBED("gives the path instead of a drive");
 }
 

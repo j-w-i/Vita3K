@@ -869,7 +869,8 @@ ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id, const AppLaunchReq
     // the modules are listed first. A preload module whose start fails ends the launch.
     std::vector<SceKernelModulePtr> libraries;
     for (const auto &[_, module] : emuenv.kernel.loaded_modules) {
-        if (module->info.modid != main_module_id)
+        // libkernel runs already
+        if (module->info.modid != main_module_id && module->info.modid != emuenv.kernel.libkernel_id)
             libraries.push_back(module);
     }
     for (const SceKernelModulePtr &module : libraries) {

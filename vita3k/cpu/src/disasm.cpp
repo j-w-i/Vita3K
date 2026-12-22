@@ -69,3 +69,9 @@ std::string disassemble(DisasmState &state, const uint8_t *code, size_t size, ui
 bool is_returning(DisasmState &state) {
     return std::string_view(state.insn->mnemonic).starts_with("pop");
 }
+
+bool is_undefined(DisasmState &state) {
+    // Capstone skips what it can't decode as data
+    const std::string_view mnemonic = state.insn->mnemonic;
+    return mnemonic.starts_with(".") || mnemonic.starts_with("udf");
+}

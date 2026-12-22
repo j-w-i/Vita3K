@@ -118,6 +118,14 @@ bool replay_history(StereoRateResamplerRuntimeState &runtime, StereoRateResample
 }
 } // namespace
 
+int get_playback_rate(const float frequency, const float scalar) {
+    // The highest frequency and scalar that the player takes
+    constexpr float max_rate = 192000.0f * 10.0f;
+    const float rate = frequency * scalar;
+    // This is also false for a NaN
+    return rate >= 1.0f ? static_cast<int>(std::min(rate, max_rate)) : 0;
+}
+
 void destroy_stereo_rate_resampler(StereoRateResamplerRuntimeState &runtime) {
     if (runtime.context) {
         swr_free(&runtime.context);

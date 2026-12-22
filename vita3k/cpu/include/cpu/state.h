@@ -40,6 +40,9 @@ struct CPUState {
     // The return address a guest call gets in LR. Execution stops there.
     Address return_pc = 0;
 
+    // The registers guest code reads like memory, none for null
+    const DeviceRegisters *device_registers = nullptr;
+
     // Set by the kubridge fault handler from a signal, read by the CPU after it halts
     std::atomic<bool> abort_pending{ false };
     std::atomic<uint32_t> abort_fault_addr{ 0 };
@@ -144,8 +147,14 @@ private:
     const Address addr;
 };
 
-CPUStatePtr init_cpu(bool cpu_opt, SceUID thread_id, std::size_t processor_id, MemState &mem);
+// With precise_faults, guest code stops at the instruction that faults, so that it can run again. The JIT
+// then keeps every write to a guest register, where it else leaves out the ones that nothing in the block
+// reads, so all of the guest code gets slower. It also checks for a fault after each memory access that
+// isn't a plain host access.
+CPUStatePtr init_cpu(bool cpu_opt, bool precise_faults, SceUID thread_id, std::size_t processor_id, MemState &mem);
 
 // The CPU state running on this host thread, for signal handlers
 void set_current_cpu_state(CPUState *state);
 CPUState *get_current_cpu_state();
+// Zeroes d registers of that CPU, for a kernel call whose own code uses them. Does nothing without one.
+void clear_current_d_regs(std::initializer_list<uint8_t> regs);

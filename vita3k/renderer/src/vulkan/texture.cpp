@@ -295,15 +295,7 @@ bool VKTextureCache::init(const bool hashless_texture_cache, const fs::path &tex
 
     // check for linear filtering on depth support
     const vk::FormatProperties depth_linear = state.physical_device.getFormatProperties(state.deep_stencil_use);
-    const vk::FormatProperties x8d24_support = state.physical_device.getFormatProperties(vk::Format::eX8D24UnormPack32);
     support_depth_linear_filtering = static_cast<bool>(depth_linear.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
-    support_x8d24 = static_cast<bool>(x8d24_support.optimalTilingFeatures & vk::FormatFeatureFlagBits::eDepthStencilAttachment);
-
-    // other format
-    const vk::FormatProperties e5rgb9_support = state.physical_device.getFormatProperties(vk::Format::eE5B9G9R9UfloatPack32);
-    const vk::FormatProperties a2rgb10_support = state.physical_device.getFormatProperties(vk::Format::eA2R10G10B10UnormPack32);
-    support_e5rgb9 = static_cast<bool>(e5rgb9_support.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImage);
-    support_a2rgb10 = static_cast<bool>(a2rgb10_support.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImage);
 
     // TODO: PVRTC is mapped to RGBA8, so keep software decoding until native PVRTC formats are mapped.
     support_pvrt = false;
@@ -370,23 +362,6 @@ static vk::Format bcn_to_rgba8(const vk::Format format) {
     }
 }
 
-// get an upper bound on the amount of memory needed to upload this texture
-// the bound is only for one face and the base mip
-static uint32_t get_image_memory_upper_bound(const SceGxmTexture &gxm_texture, const vk::Format vk_format, const SceGxmTextureBaseFormat base_format) {
-    // we only want an upper bound, it doesn't matter if because of some conversions we later get the width instead of the stride
-    // aligning to 8 takes care of the default stride values
-    uint32_t stride = std::max(next_power_of_two(gxm::get_width(gxm_texture)), 8U);
-    uint32_t height = std::max(next_power_of_two(gxm::get_height(gxm_texture)), 8U);
-
-    if (gxm_texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
-        const uint32_t bpp = (gxm::bits_per_pixel(base_format) + 7) / 8;
-        // the max is to handle the case of P4 textures
-        stride = std::max<uint32_t>(stride, gxm::get_stride_in_bytes(gxm_texture) / bpp);
-    }
-
-    return ((stride * height) / vk::texelsPerBlock(vk_format)) * vk::blockSize(vk_format);
-}
-
 void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     const SceGxmTextureFormat format = gxm::get_format(gxm_texture);
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
@@ -401,6 +376,9 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     const uint16_t mip_count = renderer::texture::get_upload_mip(gxm_texture.true_mip_count(), width, height);
 
     vk::Format vk_format = texture::translate_format(base_format);
+    if (vk_format == vk::Format::eUndefined)
+        // the texture still needs an image to be bound, but nothing will be uploaded to it
+        vk_format = vk::Format::eR8G8B8A8Unorm;
     if (gxm::is_bcn_format(base_format) && !support_dxt)
         // texture will be decompressed
         vk_format = bcn_to_rgba8(vk_format);
@@ -412,14 +390,7 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 
     current_texture->mip_count = mip_count;
     current_texture->is_cube = is_cube;
-    uint32_t memory_needed = get_image_memory_upper_bound(gxm_texture, vk_format, base_format);
-    if (mip_count > 1)
-        // using mips, the overall memory needed will be 4/3 of the base memory
-        // round up to 3/2
-        memory_needed += memory_needed / 2;
-    if (mip_count > 1 && vk::texelsPerBlock(vk_format) > 1)
-        // the smallest mips still take one whole block, which the estimate above does not cover for small textures
-        memory_needed += 2 * vk::blockSize(vk_format);
+    uint32_t memory_needed = texture::get_staging_size(gxm_texture, vk_format, mip_count);
     if (is_cube)
         memory_needed *= 6;
     current_texture->memory_needed = align(memory_needed, 16);
@@ -506,6 +477,10 @@ void VKTextureCache::upload_texture_impl(SceGxmTextureBaseFormat base_format, ui
     if (!is_texture_transfer_ready)
         prepare_staging_buffer();
 
+    if (texture::translate_format(base_format) == vk::Format::eUndefined)
+        // unknown format, there is no way to know how the texels are stored
+        return;
+
     vkutil::Image &image = current_texture->texture;
     TextureStagingBuffer &staging_buffer = staging_buffers[staging_idx];
 
@@ -565,6 +540,10 @@ void VKTextureCache::upload_texture_impl(SceGxmTextureBaseFormat base_format, ui
 }
 
 void VKTextureCache::upload_done() {
+    if (!is_texture_transfer_ready)
+        // nothing was uploaded, the texture was not moved out of its read only layout
+        return;
+
     // transition the texture back to read only
     vk::ImageSubresourceRange range{
         .aspectMask = vk::ImageAspectFlagBits::eColor,

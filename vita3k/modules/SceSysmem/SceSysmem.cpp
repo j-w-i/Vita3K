@@ -24,6 +24,7 @@
 #include <kernel/state.h>
 #include <kernel/types.h>
 #include <mem/functions.h>
+#include <mem/host_access.h>
 
 #include <packages/sfo.h>
 #include <renderer/functions.h>
@@ -39,6 +40,10 @@
 
 #include <algorithm>
 TRACY_MODULE_NAME(SceSysmem);
+
+// The kernel exports these functions, so a call to one is a system call
+#undef EXPORT
+#define EXPORT SYSCALL_EXPORT
 
 std::string to_debug_str(const MemState &mem, SceKernelMemBlockType type) {
     switch (type) {
@@ -156,6 +161,8 @@ EXPORT(SceUID, sceKernelAllocMemBlock, Ptr<const char> pName, SceKernelMemBlockT
     // A block refused for its name keeps its memory
     if (const SceInt32 error = open_block(emuenv.kernel, *state, *block))
         return RET_ERROR(error);
+    // The kernel's own code uses them
+    clear_current_d_regs({ 0, 1 });
     return (*block)->uid;
 }
 
@@ -419,37 +426,34 @@ void init_app_memory(EmuEnvState &emuenv) {
 }
 
 // The first open of a block can move its memory on the host. A GPU driver that uses the memory directly
-// keeps the old one, so the GPU's mappings of the block are made again around the open.
-class GpuMemoryRemap {
-public:
-    GpuMemoryRemap(EmuEnvState &emuenv, std::string_view name)
-        : renderer(*emuenv.renderer) {
-        if (!renderer.features.enable_memory_mapping || renderer.mapping_method != MappingMethod::ExernalHost)
-            return;
-        // No mapping comes or goes until they are made again. The lock is taken before the ones of the blocks.
-        lock = ThreadState::lock_releasing_core(emuenv.gxm.gpu_mem_blocks_mutex);
-        const MemBlockRef block = ref_cast<MemBlock>(emuenv.kernel.objects.find_openable(name));
-        if (!block || !alias_moves_memory(emuenv.mem, block->mapped_base()))
-            return;
-        for (const MemoryMapInfo &mapped : emuenv.gxm.memory_mapped_regions) {
-            if (mapped.heap != GpuHeap::Memory || !mapped.size || mapped.base - block->vbase >= block->size)
-                continue;
-            renderer::send_single_command(renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, mapped.base);
-            ranges.emplace_back(mapped.base, mapped.size);
-        }
+// keeps the old one, so for a block it has mapped the move happens here, on the renderer's thread, before
+// the open. No mapping of the block comes or goes until the returned lock is released. It is taken before
+// the locks of the blocks.
+static std::unique_lock<std::mutex> move_gpu_memory(EmuEnvState &emuenv, std::string_view name) {
+    renderer::State &renderer = *emuenv.renderer;
+    if (!renderer.features.enable_memory_mapping || renderer.mapping_method != MappingMethod::ExernalHost)
+        return {};
+    std::unique_lock lock = ThreadState::lock_releasing_core(emuenv.gxm.gpu_mem_blocks_mutex);
+    const MemBlockRef block = ref_cast<MemBlock>(emuenv.kernel.objects.find_openable(name));
+    if (!block || !alias_moves_memory(emuenv.mem, block->mapped_base()))
+        return lock;
+    renderer::MemoryMove request;
+    for (const MemoryMapInfo &mapped : emuenv.gxm.memory_mapped_regions) {
+        if (mapped.heap == GpuHeap::Memory && mapped.size && mapped.base - block->vbase < block->size)
+            request.mappings.emplace_back(mapped.base, mapped.size);
     }
-    ~GpuMemoryRemap() {
-        for (const auto &[base, size] : ranges)
-            renderer::send_single_command(renderer, nullptr, renderer::CommandOpcode::MemoryMap, true, base, size);
-    }
-    GpuMemoryRemap(const GpuMemoryRemap &) = delete;
-    GpuMemoryRemap &operator=(const GpuMemoryRemap &) = delete;
-
-private:
-    renderer::State &renderer;
-    std::unique_lock<std::mutex> lock;
-    std::vector<std::pair<Address, uint32_t>> ranges;
-};
+    // Without a mapping the open itself can move the memory. A mapped block can't be freed meanwhile.
+    if (request.mappings.empty())
+        return lock;
+    // What the GPU wrote gets to the memory while it is still mapped
+    for (const auto &[base, size] : request.mappings)
+        end_protections(emuenv.mem, base, size);
+    request.move = [&mem = emuenv.mem, base = block->mapped_base(), size = block->mapped_size()] {
+        prepare_alias(mem, base, size);
+    };
+    renderer::move_mapped_memory(renderer, std::move(request));
+    return lock;
+}
 
 EXPORT(SceUID, sceKernelOpenMemBlock, Ptr<const char> pName, SceUInt32 flags) {
     TRACY_FUNC(sceKernelOpenMemBlock, pName, flags);
@@ -462,7 +466,7 @@ EXPORT(SceUID, sceKernelOpenMemBlock, Ptr<const char> pName, SceUInt32 flags) {
     if (const SceInt32 error = copy_uid_name(emuenv.mem, pName, 0, name))
         return RET_ERROR(error);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    GpuMemoryRemap remap(emuenv, name.data());
+    const std::unique_lock<std::mutex> gpu_lock = move_gpu_memory(emuenv, name.data());
     const auto uid = open_client_block(emuenv.kernel, emuenv.mem, *state, name.data(), flags);
     if (!uid)
         return RET_ERROR(uid.error());

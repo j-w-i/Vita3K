@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <cpu/state.h>
 #include <kernel/state.h>
 #include <kernel/sync_primitives.h>
 
@@ -171,6 +172,15 @@ SceInt32 Waitable::wait(std::unique_lock<std::mutex> &lock, ThreadState &thread,
         // others
         std::unique_lock<std::mutex> thread_lock(thread.thread_mutex);
         result = thread.sleep(thread_lock);
+        // A ForVM suspend shows the thread inside its call, also with the stack the call uses. A condition
+        // wait first takes its mutex again, and a notified one goes on to its callbacks, since the kernel
+        // does both at once.
+        const SceUInt32 object_type = type & ~SCE_KERNEL_WAITTYPE_CB_BIT;
+        const bool condition = object_type == SCE_KERNEL_WAITTYPE_COND_SIGNAL || object_type == SCE_KERNEL_WAITTYPE_LW_COND_SIGNAL;
+        if (thread.vm_suspend_count > 0 && !condition && result != SCE_KERNEL_ERROR_NOTIFY_CALLBACK) {
+            thread.stopped_after_kernel_call = true;
+            thread.stop_for_holds(thread_lock);
+        }
     }
     lock.lock();
     return result;
@@ -484,6 +494,9 @@ void Event::serve_bits(const SceInt32 *notify_arg) {
         if (auto_reset)
             pattern &= ~(wait.pattern & ~SCE_KERNEL_EVENT_DATA_EXIST);
 
+        // The kernel's code that ends a timeout uses d0 and d1 of the thread that sets the event
+        if (waiter.has_timeout())
+            clear_current_d_regs({ 0, 1 });
         wake_waiter(waiter);
     }
 }

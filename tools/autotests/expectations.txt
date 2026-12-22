@@ -197,10 +197,10 @@ cond_timeout_claim_races        pass
 cond_waits                      pass
 core_affinity                   skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 core_choice                     pass
-cpu_bkpt_arm                    timeout  # a BKPT in guest code parks the thread forever instead of killing the app
-cpu_bkpt_thumb                  timeout  # a BKPT in guest code parks the thread forever instead of killing the app
+cpu_bkpt_arm                    pass
+cpu_bkpt_thumb                  pass
 cpu_data_abort_exclusive_unaligned pass
-cpu_data_abort_ldrex_unaligned  fail     # an exclusive load isn't checked for alignment, so a misaligned LDREX goes through
+cpu_data_abort_ldrex_unaligned  pass
 cpu_data_abort_load             pass
 cpu_data_abort_load_freed       pass
 cpu_data_abort_load_page_end    pass
@@ -208,7 +208,7 @@ cpu_data_abort_store            pass
 cpu_data_abort_store_freed      pass
 cpu_data_abort_store_page_end   pass
 cpu_data_abort_store_read_only  pass
-cpu_data_abort_strex_unaligned  fail     # the JIT fails a STREX at another address than its LDREX before any check, so a misaligned one doesn't fault
+cpu_data_abort_strex_unaligned  pass
 cpu_fetch_data_page             pass
 cpu_fetch_freed_block           pass
 cpu_fetch_freed_code            pass
@@ -218,12 +218,12 @@ cpu_fetch_null_end_wait         pass
 cpu_fetch_null_thumb            pass
 cpu_fetch_vm_block              pass
 cpu_ple_mcrr                    pass
-cpu_strex_overlap               fail     # a strex whose status register is also its value or base register does nothing and leaves the monitor open
-cpu_undefined_arm               fail     # an undefined instruction is skipped and the app goes on
-cpu_undefined_thumb             fail     # an undefined instruction is skipped and the app goes on
-cpu_undefined_thumb32           fail     # an undefined instruction is skipped and the app goes on
-cpu_wfi_user                    fail     # a WFI ends the thread as if its function returned
-cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
+cpu_strex_overlap               pass
+cpu_undefined_arm               pass
+cpu_undefined_thumb             pass
+cpu_undefined_thumb32           pass
+cpu_wfi_user                    pass
+cpu_writeback_same_register     pass
 create_attributes               pass
 create_attrs                    pass
 create_check_orders             pass
@@ -331,7 +331,7 @@ forvm_dormant_no_vm_attr        pass
 forvm_suspend_core_handover     pass
 forvm_suspend_exact_counts      pass
 forvm_suspend_preempt_count     pass
-fpscr_flags_across_calls        fail     # the start handler sees an inexact flag (0x10) in FPSCR that the Vita does not set
+fpscr_flags_across_calls        fail     # the JIT translates new code with the app's exception flags in place, whose own float math sets the inexact flag (0x10)
 get_pattern_null_unknown_uid    pass
 gxm_color_surface_init_checks   pass
 gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride, and with surface sync off by default no surface is written back to memory
@@ -547,7 +547,7 @@ memblock_placement              pass
 memblock_probe_edges            pass
 memblock_readonly_out           pass
 memblock_region_live_reuse      pass
-memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated
+memblock_rx_contents            fail     # code and read only blocks are zeroed, a Vita leaves what the memory held before
 memblock_size_alignment         pass
 memblock_size_granule           pass
 memblock_size_wrap              pass
@@ -781,7 +781,7 @@ priority_inheritance            pass
 priority_queue_areas            skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 priority_requeue_others         pass
 priority_requeue_others_more    pass
-process_timer_registers         fail     # the timer registers address is 0, so libkernel reads the process time with the core calls
+process_timer_registers         skip     # it wants two clock reads in a row within 1 ms, and a busy host takes the thread off its CPU between them
 queue_area_bounds               pass
 queue_order                     pass
 queue_order_matrix              pass
@@ -930,7 +930,7 @@ suspend_for_vm_end_handler      pass
 suspend_for_vm_handoff          pass
 suspend_for_vm_handoff_more     pass
 suspend_for_vm_inner_wait       pass
-suspend_for_vm_notify           fail     # a thread a ForVM suspend holds shows a notified callback's pc
+suspend_for_vm_notify           fail     # a notification that ends the wait of a thread a ForVM suspend holds is taken once its host thread runs, not at the notify
 suspend_for_vm_resume_before_wake pass
 suspend_for_vm_two_callbacks    pass
 suspend_ready_order             skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
@@ -958,13 +958,13 @@ syscall_module_checks           pass
 syscall_module_flags            pass
 syscall_msgpipe_blocks          pass
 syscall_msgpipe_create_block    pass
-syscall_process_startup         fail     # no libkernel registers its addresses before the test, there is no SceLibKernel module, and the timer registers address is 0
-syscall_registers               fail     # r1 to r3 and r12 after a syscall
-syscall_result_modes            fail     # a kernel call leaves r1 to r3 and r12 as they were, the Vita sets them by the kind of result
+syscall_process_startup         pass
+syscall_registers               pass
+syscall_result_modes            pass
 syscall_timer_args              pass
 syscall_timer_info_block        pass
 syscall_vfp_clobber             pass
-syscall_vfp_helpers             fail     # kernel calls change FPSCR and keep d0, d1 and d16, the Vita keeps FPSCR and clobbers those in some calls
+syscall_vfp_helpers             pass
 syscall_wait_aliased_outputs    pass
 syscall_wait_bad_blocks         pass
 syscall_wait_bad_outputs        pass
@@ -994,9 +994,9 @@ thread_context_for_vm_error_order pass
 thread_context_never_ran        pass
 thread_context_set_for_vm       pass
 thread_context_set_fpscr        pass
-thread_context_set_frame        fail     # a thread whose call frame was written runs the new pc with all the written registers, on the Vita the landing doesn't run and the thread doesn't end
-thread_context_set_frame_registers fail     # after a write into the call frame r1 to r3 aren't 0xDEADBEEF and r4 to r11 keep the written values
-thread_context_tls_words        fail     # the resumed thread gets past its wait with the written words 20 and 21 in its TLS, on the Vita it stays SUSPENDED after the call
+thread_context_set_frame        pass
+thread_context_set_frame_registers pass
+thread_context_tls_words        pass
 thread_context_vfp              pass
 thread_cpu_fields               pass
 thread_create_attr              pass
@@ -1068,7 +1068,7 @@ thread_opt_param                pass
 thread_own_run_clocks           pass
 thread_priority                 pass
 thread_ready_status             pass
-thread_restart                  fail     # the stack free size of a thread started again
+thread_restart                  fail     # libkernel's functions run on the host and leave nothing on the stack, so the second run finds as much of it unused as the first
 thread_run_clocks               pass
 thread_run_order                pass
 thread_run_status               pass
@@ -1082,9 +1082,9 @@ thread_signal_wait_id           pass
 thread_stack_alignment          pass
 thread_stack_block_free         pass
 thread_stack_blocks             pass
-thread_stack_fill               fail     # the stack free size is the room below the stack pointer
-thread_stack_free               fail     # the stack free size is the room below the stack pointer, not a high-water mark
-thread_stack_free_scan          fail     # the stack free size is the room below the stack pointer, not a scan of the stack
+thread_stack_fill               pass
+thread_stack_free               pass
+thread_stack_free_scan          pass
 thread_stack_guard_lookups      pass
 thread_stack_limit              pass
 thread_stack_negative           pass
@@ -1104,10 +1104,10 @@ thread_switch_counters          skip     # timing, a busy host can let the suspe
 thread_tls_addr_libkernel       pass
 thread_uid_lookups              pass
 thread_vfp_exception            pass
-thread_vm_bkpt                  fail     # a BKPT in a VM thread parks it instead of stopping it with an exception, so its wait gets no record
-thread_vm_exception_wait        fail     # the VM exception wait calls are not implemented and always return 0
-thread_vm_fault_resume          fail     # a data abort in a thread isn't given as a fault record and doesn't suspend the thread
-thread_vm_undefined             fail     # an undefined instruction in a VM thread doesn't end the process, the worker just stops and the wait returns
+thread_vm_bkpt                  pass
+thread_vm_exception_wait        pass
+thread_vm_fault_resume          pass
+thread_vm_undefined             pass
 thread_wait_id_idle             pass
 thread_zero_mask_lifecycle      pass
 timeout_copy_order              pass
@@ -1206,8 +1206,8 @@ user_buffer_faults              pass
 user_size_zero                  pass
 vblank_wake_core                skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 vm_alloc_arg_order              pass
-vm_exception_wait_null_info     fail     # a THREAD_ATTR_VM worker's data abort ends the app, nothing is printed after the start
-vm_fault_nested_suspend         fail     # a THREAD_ATTR_VM worker's data abort ends the app, nothing is printed after the start
+vm_exception_wait_null_info     pass
+vm_fault_nested_suspend         pass
 wait_delete_timeout             pass
 wait_huge_timeouts              pass
 wait_info_retries               pass

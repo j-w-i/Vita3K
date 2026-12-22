@@ -42,14 +42,12 @@ EXPORT(int, sceKernelSuspendThreadForMono, SceUID threadId) {
     return CALL_EXPORT(sceKernelSuspendThreadForVM, threadId);
 }
 
-EXPORT(int, sceKernelWaitExceptionCBForMono) {
-    TRACY_FUNC(sceKernelWaitExceptionCBForMono);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceKernelWaitExceptionCBForMono, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> info, Ptr<SceUInt32> timeout) {
+    TRACY_FUNC(sceKernelWaitExceptionCBForMono, types, info, timeout);
+    return CALL_EXPORT(_sceKernelWaitExceptionCB, types, info, timeout);
 }
 
-EXPORT(int, sceKernelWaitExceptionForMono) {
-    TRACY_FUNC(sceKernelWaitExceptionForMono);
-    STUBBED("Infinite wait");
-    // No exception ever comes, so the thread waits until it ends
-    return emuenv.kernel.get_thread(thread_id)->delay_until(Deadline::max(), false);
+EXPORT(SceInt32, sceKernelWaitExceptionForMono, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> info, Ptr<SceUInt32> timeout) {
+    TRACY_FUNC(sceKernelWaitExceptionForMono, types, info, timeout);
+    return CALL_EXPORT(_sceKernelWaitException, types, info, timeout);
 }

@@ -361,8 +361,13 @@ static bool sdslot_ensure_file(EmuEnvState &emuenv, const char *export_name) {
     const int closed = close_file(emuenv.io, out, export_name);
     // The host rename replaces the slot file in one step, which a guest rename never does
     std::error_code replace_error;
-    if (written == static_cast<int>(buf.size()) && closed == 0)
-        fs::rename(expand_path(emuenv.io, tmp_path.c_str(), emuenv.vita_fs_path), expand_path(emuenv.io, path.c_str(), emuenv.vita_fs_path), replace_error);
+    if (written == static_cast<int>(buf.size()) && closed == 0) {
+        const auto host_tmp_path = expand_path(emuenv.io, tmp_path.c_str(), emuenv.vita_fs_path);
+        const auto host_path = expand_path(emuenv.io, path.c_str(), emuenv.vita_fs_path);
+        const HostNames::Change tmp_change(emuenv.io.host_names, host_tmp_path);
+        const HostNames::Change change(emuenv.io.host_names, host_path);
+        fs::rename(host_tmp_path, host_path, replace_error);
+    }
     if (written != static_cast<int>(buf.size()) || closed != 0 || replace_error) {
         remove_file(emuenv.io, tmp_path.c_str(), emuenv.vita_fs_path, export_name);
         return false;

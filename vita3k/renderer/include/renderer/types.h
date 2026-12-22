@@ -169,6 +169,35 @@ struct GxmRecordState {
     float writing_mask = 0.0f;
 };
 
+// whether the front and back sides can be told apart, points and lines are always front facing
+inline bool has_two_sides(const GxmRecordState &record, const SceGxmPrimitiveType type) {
+    return record.two_sided == SCE_GXM_TWO_SIDED_ENABLED && type != SCE_GXM_PRIMITIVE_POINTS && type != SCE_GXM_PRIMITIVE_LINES;
+}
+
+// whether the fragment program is disabled for every side that is not culled
+inline bool is_fragment_program_disabled(const GxmRecordState &record, const SceGxmPrimitiveType type) {
+    const bool front_disabled = record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
+    if (!has_two_sides(record, type))
+        return front_disabled;
+
+    const bool back_disabled = record.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
+    switch (record.cull_mode) {
+    case SCE_GXM_CULL_CW:
+        return back_disabled;
+    case SCE_GXM_CULL_CCW:
+        return front_disabled;
+    default:
+        return front_disabled && back_disabled;
+    }
+}
+
+// Whether both sides are shown but only one has its fragment program disabled. The host GPUs only have one
+// fragment program for both, so each side must be drawn on its own.
+inline bool draws_sides_apart(const GxmRecordState &record, const SceGxmPrimitiveType type) {
+    return record.front_side_fragment_program_mode != record.back_side_fragment_program_mode
+        && record.cull_mode == SCE_GXM_CULL_NONE && !record.is_maskupdate && has_two_sides(record, type);
+}
+
 // whether a draw recorded with this state may modify the depth or the stencil buffer
 inline bool may_write_depth_stencil(const GxmRecordState &record) {
     const auto stencil_writes = [](const GxmStencilStateOp &op, const GxmStencilStateValues &values) {

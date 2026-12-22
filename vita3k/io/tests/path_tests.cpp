@@ -16,16 +16,25 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <io/device.h>
+#include <io/filesystem.h>
 #include <io/functions.h>
 #include <io/host_names.h>
 #include <io/overlay.h>
 #include <io/state.h>
+#include <mem/functions.h>
+#include <mem/ptr.h>
+#include <mem/state.h>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <fstream>
+#include <memory>
 #include <random>
+#include <thread>
+#include <vector>
 
 // A directory of its own for a test, removed at its end
 class HostDirectory {
@@ -118,6 +127,141 @@ TEST(HostNames, SeesAChangeOfAnOldDirectory) {
     EXPECT_EQ(names.find(host.path, host.path / "Dir/TWO"), host.path / "Dir/TWO");
 }
 
+TEST(HostNames, KeepsTheListingOverItsOwnChanges) {
+    const HostDirectory host;
+    host.add_file("Dir/One");
+    if (fs::exists(host.path / "dir"))
+        GTEST_SKIP() << "The host finds any letter case itself";
+    const fs::path dir = host.path / "Dir";
+    HostNames names;
+    const auto find = [&](const char *name) { return names.find(host.path, dir / name); };
+    EXPECT_EQ(find("TWO"), dir / "TWO");
+    {
+        const HostNames::Change change(names, dir / "Two");
+        host.add_file("Dir/Two");
+    }
+    EXPECT_EQ(find("TWO"), dir / "Two");
+    EXPECT_EQ(find("ONE"), dir / "One");
+
+    // An entry that comes behind the back of a kept listing, with the time put back, isn't seen, so
+    // this tells that the directory isn't listed again
+    const auto modified = fs::last_write_time(dir);
+    host.add_file("Dir/Hidden");
+    fs::last_write_time(dir, modified);
+    EXPECT_EQ(find("HIDDEN"), dir / "HIDDEN");
+
+    // A change of something else between two own ones is seen
+    host.add_file("Dir/Three");
+    {
+        const HostNames::Change change(names, dir / "Four/");
+        fs::create_directory(dir / "Four");
+    }
+    EXPECT_EQ(find("THREE"), dir / "Three");
+    EXPECT_EQ(find("HIDDEN"), dir / "Hidden");
+    EXPECT_EQ(find("FOUR"), dir / "Four");
+
+    {
+        const HostNames::Change old_change(names, dir / "Two");
+        const HostNames::Change new_change(names, dir / "Five");
+        fs::rename(dir / "Two", dir / "Five");
+    }
+    EXPECT_EQ(find("TWO"), dir / "TWO");
+    EXPECT_EQ(find("FIVE"), dir / "Five");
+    {
+        // A change that fails leaves the listing as it was
+        const HostNames::Change change(names, dir / "Six");
+    }
+    EXPECT_EQ(find("SIX"), dir / "SIX");
+}
+
+TEST(HostNames, RenamesInANewDirectory) {
+    const HostDirectory host;
+    host.add_file("Dir/One");
+    if (fs::exists(host.path / "dir"))
+        GTEST_SKIP() << "The host finds any letter case itself";
+    const fs::path dir = host.path / "Dir";
+    HostNames names;
+    EXPECT_EQ(names.find(host.path, dir / "ONE"), dir / "One");
+    {
+        const HostNames::Change old_change(names, dir / "One");
+        const HostNames::Change new_change(names, dir / "Two");
+        fs::rename(dir / "One", dir / "Two");
+    }
+    EXPECT_EQ(names.find(host.path, dir / "ONE"), dir / "ONE");
+    EXPECT_EQ(names.find(host.path, dir / "TWO"), dir / "Two");
+}
+
+TEST(HostNames, SeesTheDirectoriesItMakes) {
+    const HostDirectory host;
+    host.add_file("Dir/One");
+    if (fs::exists(host.path / "dir"))
+        GTEST_SKIP() << "The host finds any letter case itself";
+    const fs::path dir = host.path / "Dir";
+    HostNames names;
+    const auto find = [&](const char *name) { return names.find(host.path, dir / name); };
+    EXPECT_EQ(find("TWO"), dir / "TWO");
+    {
+        const HostNames::Change change(names, dir / "Two");
+        host.add_file("Dir/Two");
+    }
+    // A host whose times step leaves the time of the change before
+    const auto modified = fs::last_write_time(dir);
+    std::error_code error;
+    names.create_directories(dir / "Sub/Deep/", error);
+    EXPECT_FALSE(error);
+    fs::last_write_time(dir, modified);
+    EXPECT_EQ(find("SUB/DEEP"), dir / "Sub/Deep");
+
+    // One that is there is fine, one below a file isn't
+    names.create_directories(dir / "Sub", error);
+    EXPECT_FALSE(error);
+    names.create_directories(dir / "One/Sub", error);
+    EXPECT_TRUE(error);
+}
+
+TEST(HostNames, RemovesOneOfTwoLetterCases) {
+    const HostDirectory host;
+    host.add_file("Dir/Name");
+    if (fs::exists(host.path / "dir"))
+        GTEST_SKIP() << "The host finds any letter case itself";
+    host.add_file("Dir/name");
+    const fs::path dir = host.path / "Dir";
+    HostNames names;
+    EXPECT_EQ(names.find(host.path, dir / "NAME"), dir / "Name");
+    {
+        const HostNames::Change change(names, dir / "Name");
+        fs::remove(dir / "Name");
+    }
+    EXPECT_EQ(names.find(host.path, dir / "NAME"), dir / "name");
+}
+
+TEST(TemporaryFiles, DeletesTheOnesOfAKilledProcess) {
+    const HostDirectory host;
+    const auto count = [&] { return std::distance(fs::directory_iterator(host.path), fs::directory_iterator()); };
+    host.add_file("movie_00000001_0.mp4");
+    host.add_file("movie_00000001_1.mp4");
+    host.add_file("movies.txt");
+    {
+        TemporaryFiles files(host.path, "movie");
+        // The lock and the file with another name
+        EXPECT_EQ(count(), 2);
+        const fs::path first = files.make_path(".mp4");
+        const fs::path second = files.make_path(".mp4");
+        EXPECT_NE(first, second);
+        host.add_file(first.filename());
+        host.add_file(second.filename());
+
+        // The files stay while anyone may use them
+        const TemporaryFiles other(host.path, "movie");
+        EXPECT_TRUE(fs::exists(first));
+        EXPECT_TRUE(fs::exists(second));
+    }
+    EXPECT_EQ(count(), 4);
+    const TemporaryFiles next(host.path, "movie");
+    EXPECT_EQ(count(), 2);
+    EXPECT_TRUE(fs::exists(host.path / "movies.txt"));
+}
+
 static SceUID add_overlay(FiosOverlays &overlays, const SceFiosOverlayType type, const uint8_t order, const std::string_view dst, const std::string_view src) {
     SceFiosProcessOverlay overlay{};
     overlay.type = type;
@@ -157,4 +301,66 @@ TEST(FiosOverlays, ResolvesWholeNamesInOnePass) {
     EXPECT_EQ(resolve("app0:/database", false), "app0:/database");
     EXPECT_EQ(resolve("app0:/data/save/1", true), "ux0:/save/1");
     EXPECT_EQ(resolve("app0:/data/save/1", false), "ux0:/patch/save/1");
+}
+
+// A file and guest memory for its bytes, some of which the renderer protects
+struct GuestTransferTest : testing::Test {
+    static constexpr uint32_t SIZE = KiB(256);
+    HostDirectory directory;
+    MemState mem;
+    Address buffer = 0;
+    std::unique_ptr<FileStats> file;
+
+    void SetUp() override {
+        ASSERT_TRUE(init(mem, false));
+        buffer = alloc(mem, SIZE, "buffer");
+        const fs::path path = directory.path / "file";
+        file = std::make_unique<FileStats>("ux0:file", "file", path, SCE_O_RDWR, FilePtr(fopen(path.string().c_str(), "w+b"), fclose));
+        ASSERT_TRUE(file->get_file_pointer());
+    }
+
+    void TearDown() override {
+        deinit_mem(mem);
+    }
+
+    uint8_t *host() {
+        return Ptr<uint8_t>(buffer).get(mem);
+    }
+
+    void protect(uint32_t offset, uint32_t size, MemPerm perm) {
+        add_protect(mem, buffer + offset, size, perm, [](Address, bool) { return true; });
+    }
+};
+
+TEST_F(GuestTransferTest, a_write_reads_protected_memory) {
+    std::fill_n(host(), SIZE, 0x5A);
+    protect(0x10000, 0x8000, MemPerm::None);
+    ASSERT_EQ(file->write_at(host(), SIZE, 0), SIZE);
+    std::vector<uint8_t> data(SIZE);
+    ASSERT_EQ(file->read_at(data.data(), SIZE, 0), SIZE);
+    EXPECT_EQ(data, std::vector<uint8_t>(SIZE, 0x5A));
+}
+
+TEST_F(GuestTransferTest, a_read_goes_on_when_its_memory_gets_protected) {
+    const std::vector<uint8_t> data(SIZE, 0xA5);
+    ASSERT_EQ(file->write_at(data.data(), SIZE, 0), SIZE);
+    std::atomic<bool> stop = false;
+    std::thread protector([&] {
+        while (!stop)
+            protect(0x8000, SIZE - 0x10000, MemPerm::ReadOnly);
+    });
+    for (int i = 0; i < 200; i++) {
+        std::fill_n(host(), SIZE, 0);
+        EXPECT_EQ(file->read_at(host(), SIZE, 0), SIZE);
+        EXPECT_TRUE(std::equal(data.begin(), data.end(), host()));
+    }
+    stop = true;
+    protector.join();
+}
+
+TEST_F(GuestTransferTest, a_transfer_with_unmapped_memory_fails) {
+    std::fill_n(host(), SIZE, 0x5A);
+    unmap_from_guest(mem, buffer + SIZE / 2, SIZE / 2);
+    EXPECT_EQ(file->write_at(host(), SIZE, 0), SIZE / 2);
+    EXPECT_EQ(file->write_at(host() + SIZE / 2, SIZE / 2, 0), -1);
 }

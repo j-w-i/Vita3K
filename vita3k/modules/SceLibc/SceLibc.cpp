@@ -480,7 +480,10 @@ EXPORT(int, fileno) {
 
 EXPORT(int, fopen, const char *filename, const char *mode) {
     TRACY_FUNC(fopen, filename, mode);
-    LOG_WARN_IF(mode[0] != 'r', "fopen({}, {})", filename, *mode);
+    LOG_WARN_IF(mode && mode[0] != 'r', "fopen({}, {})", filename ? filename : "", mode);
+    // The open gives the error of a null path
+    if (!filename)
+        return open_file(emuenv.io, nullptr, SCE_O_RDONLY, 0, emuenv.vita_fs_path, export_name);
     const std::string path = resolve_overlays(emuenv.io, filename, false, thread_id, emuenv.vita_fs_path);
     return open_file(emuenv.io, path.c_str(), SCE_O_RDONLY, 0, emuenv.vita_fs_path, export_name);
 }

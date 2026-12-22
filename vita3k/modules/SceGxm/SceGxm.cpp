@@ -4434,7 +4434,7 @@ EXPORT(int, sceGxmReserveFragmentDefaultUniformBuffer, SceGxmContext *context, P
     if (next_used > context->state.fragment_ring_buffer_size) {
         if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
             context->state.fragment_ring_buffer = gxmRunDeferredMemoryCallback(emuenv.kernel, emuenv.mem, emuenv.gxm.callback_lock, context->state.fragment_ring_buffer_size,
-                context->state.fragment_memory_callback, context->state.memory_callback_userdata, DEFAULT_RING_SIZE, thread_id);
+                context->state.fragment_memory_callback, context->state.memory_callback_userdata, std::max(DEFAULT_RING_SIZE, static_cast<uint32_t>(size)), thread_id);
 
             if (!context->state.fragment_ring_buffer || context->state.fragment_ring_buffer_size < size) {
                 return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
@@ -4481,7 +4481,7 @@ EXPORT(int, sceGxmReserveVertexDefaultUniformBuffer, SceGxmContext *context, Ptr
     if (next_used > context->state.vertex_ring_buffer_size) {
         if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
             context->state.vertex_ring_buffer = gxmRunDeferredMemoryCallback(emuenv.kernel, emuenv.mem, emuenv.gxm.callback_lock, context->state.vertex_ring_buffer_size,
-                context->state.vertex_memory_callback, context->state.memory_callback_userdata, DEFAULT_RING_SIZE, thread_id);
+                context->state.vertex_memory_callback, context->state.memory_callback_userdata, std::max(DEFAULT_RING_SIZE, static_cast<uint32_t>(size)), thread_id);
 
             if (!context->state.vertex_ring_buffer || context->state.vertex_ring_buffer_size < size) {
                 return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);

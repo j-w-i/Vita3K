@@ -45,6 +45,9 @@ struct StereoRateResamplerRuntimeState {
     std::vector<uint8_t> scratch_buffer;
 };
 
+// The rate in Hz a voice reads its samples at, or 0 if it doesn't move on
+int get_playback_rate(float frequency, float scalar);
+
 void destroy_stereo_rate_resampler(StereoRateResamplerRuntimeState &runtime);
 bool ensure_stereo_rate_resampler(StereoRateResamplerRuntimeState &runtime, StereoRateResamplerLogicalState &logical,
     int source_rate, int dest_rate);

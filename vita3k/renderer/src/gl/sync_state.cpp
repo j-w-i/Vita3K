@@ -301,17 +301,6 @@ static void set_clear_depth(const GLState &renderer, const GxmRecordState &state
         glClearDepthf(state.depth_stencil_surface.background_depth);
 }
 
-void sync_depth_data(const GLState &renderer, const renderer::GxmRecordState &state) {
-    // Depth test.
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_TRUE);
-
-    if (!state.depth_stencil_surface.force_load) {
-        set_clear_depth(renderer, state);
-        glClear(GL_DEPTH_BUFFER_BIT);
-    }
-}
-
 void sync_stencil_func(GLContext &context, const GxmRecordState &state, const bool is_back_stencil) {
     GLenum face;
     if (state.two_sided == SCE_GXM_TWO_SIDED_DISABLED) {
@@ -369,16 +358,6 @@ void sync_stencil_func(GLContext &context, const GxmRecordState &state, const bo
     }
 }
 
-void sync_stencil_data(const GxmRecordState &state, const MemState &mem) {
-    // Stencil test.
-    glEnable(GL_STENCIL_TEST);
-    glStencilMask(0xFF);
-    if (!state.depth_stencil_surface.force_load) {
-        glClearStencil(state.depth_stencil_surface.stencil);
-        glClear(GL_STENCIL_BUFFER_BIT);
-    }
-}
-
 void sync_depth_stencil_data(const GLState &renderer, const GxmRecordState &state) {
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_STENCIL_TEST);
@@ -431,7 +410,7 @@ void sync_point_line_width(const GLState &state, GLContext &context, const std::
     if (cache.point_line_width_valid && cache.line_width == w)
         return;
     glLineWidth(w);
-    glPointSize(w);
+    // the vertex shader writes the point size
     cache.line_width = w;
     cache.point_line_width_valid = true;
 }

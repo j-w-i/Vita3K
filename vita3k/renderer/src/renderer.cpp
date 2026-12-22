@@ -314,6 +314,13 @@ bool is_renderer_thread() {
     return renderer_thread;
 }
 
+void move_mapped_memory(State &state, MemoryMove request) {
+    // The command owns the copy, since an abort can end the wait before it is handled
+    auto *const owned = new MemoryMove(std::move(request));
+    if (renderer::send_single_command(state, nullptr, renderer::CommandOpcode::MemoryMove, true, owned) == CommandErrorArgumentsTooLarge)
+        delete owned;
+}
+
 static thread_local int cpu_read_sync_suppressed = 0;
 
 NoCpuReadSync::NoCpuReadSync() {

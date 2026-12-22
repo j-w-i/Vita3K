@@ -80,7 +80,7 @@ struct PlayerLogicalState : public ModuleLogicalState {
     StereoRateResamplerLogicalState rate_resampler;
     std::vector<uint8_t> adpcm_buffer;
     // INTERNAL
-    int8_t current_loop_count = 0;
+    int32_t current_loop_count = 0;
     // preserve HE-ADPCM predictor history so the runtime decoder can be rebuilt
     ADPCMHistory adpcm_history[SCE_NGS_PLAYER_MAX_PCM_CHANNELS] = {};
 };

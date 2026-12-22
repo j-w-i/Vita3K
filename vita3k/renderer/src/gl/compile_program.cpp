@@ -520,8 +520,8 @@ static ProgramHashes get_program_hashes(const ShadersHash &program) {
     return ProgramHashes(get_depth_variant_hash(program.frag, depth_replacement), get_depth_variant_hash(program.vert, depth_replacement));
 }
 
-// Shaders built once the game used the mask or disabled one side are stored under another
-// version, which the next launch must start with to find them.
+// Shaders built once the game used the mask are stored under another version, which the next
+// launch must start with to find them.
 static void restore_shader_variants(GLState &renderer) {
     const std::string prefix = fmt::format("v{}", shader::CURRENT_VERSION);
     std::error_code ec;
@@ -535,8 +535,6 @@ static void restore_shader_variants(GLState &renderer) {
             continue;
         if (renderer.features.use_mask_bit && tag.find("nm") == std::string_view::npos)
             renderer.mask_used = true;
-        if (tag.find("ns") == std::string_view::npos)
-            renderer.side_disable_used = true;
     }
     renderer.update_shader_version();
 }
@@ -558,7 +556,6 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
     // same as in compile_program
     FeatureState fragment_features = renderer.features;
     fragment_features.use_mask_bit = renderer.features.use_mask_bit && renderer.mask_used;
-    fragment_features.discard_disabled_side = renderer.side_disable_used;
 
     using Stage = GLState::PrecompileStage;
     const auto report = [&](Stage stage, int done, int total) {
@@ -636,7 +633,7 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
         bool found = load(renderer.shader_version);
         // vertex shaders are the same in every variant, and a pair built before the variant changed keeps its older file
         if (!found && is_vertex) {
-            for (const char *tag : { "nmns", "nm", "ns", "" }) {
+            for (const char *tag : { "nm", "" }) {
                 const std::string version = fmt::format("v{}{}", shader::CURRENT_VERSION, tag);
                 if (version != renderer.shader_version && (found = load(version)))
                     break;
@@ -931,10 +928,9 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     context.shader_hints.color_format = state.color_surface.colorFormat;
     context.shader_hints.attributes = &vertex_program_gxm.attributes;
 
-    // the fragment shaders skip the per-pixel tests that may discard until the game needs them
+    // the fragment shaders skip the mask test, which may discard, until the game needs it
     FeatureState fragment_features = features;
     fragment_features.use_mask_bit = features.use_mask_bit && renderer.mask_used;
-    fragment_features.discard_disabled_side = renderer.side_disable_used;
 
     const bool use_async = renderer.use_async_compilation && !synchronous;
     const bool defer_check = renderer.defer_gl_status_checks && !synchronous;

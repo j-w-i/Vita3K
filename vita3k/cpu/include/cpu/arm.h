@@ -44,6 +44,10 @@ inline constexpr uint32_t CPSR_I = 1U << 7;
 inline constexpr uint32_t CPSR_A = 1U << 8;
 inline constexpr uint32_t CPSR_RESERVED_23_20 = 0x00F00000U;
 inline constexpr uint32_t CPSR_IT_1_0 = 3U << 25;
+inline constexpr uint32_t CPSR_V = 1U << 28;
+inline constexpr uint32_t CPSR_C = 1U << 29;
+inline constexpr uint32_t CPSR_Z = 1U << 30;
+inline constexpr uint32_t CPSR_N = 1U << 31;
 inline constexpr uint32_t CPSR_MODE_USR = 0x10U;
 
 // FPSCR fields
@@ -86,6 +90,14 @@ inline constexpr uint32_t AAPCS_VFP_CALLEE_SAVED_FIRST_D = 8;
 inline constexpr uint32_t AAPCS_VFP_CALLEE_SAVED_LAST_D = 15;
 inline constexpr uint32_t AAPCS_VFP_CALLEE_SAVED_FIRST_S = AAPCS_VFP_CALLEE_SAVED_FIRST_D * WORDS_PER_D_REG;
 inline constexpr uint32_t AAPCS_VFP_CALLEE_SAVED_S_COUNT = (AAPCS_VFP_CALLEE_SAVED_LAST_D + 1 - AAPCS_VFP_CALLEE_SAVED_FIRST_D) * WORDS_PER_D_REG;
+
+// Whether a Thumb instruction with this first halfword has a second one
+inline constexpr bool is_thumb32(uint32_t first_halfword) {
+    return first_halfword >= 0xE800;
+}
+
+// Whether an instruction with the condition field cond runs with this CPSR
+bool condition_passed(uint32_t cond, uint32_t cpsr);
 
 // Instructions the encoders below can build
 enum class Instruction : uint8_t {

@@ -29,6 +29,10 @@
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceIofilemgr);
 
+// The kernel exports these functions, so a call to one is a system call
+#undef EXPORT
+#define EXPORT SYSCALL_EXPORT
+
 // Copies a result to the guest up to the first unmapped page, false when it stops or a read only module is in the way
 static bool copy_result(EmuEnvState &emuenv, Address dst, const void *src, SceSize size) {
     if (emuenv.kernel.is_read_only_module_range(dst, size))

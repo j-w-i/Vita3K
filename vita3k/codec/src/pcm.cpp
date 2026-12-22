@@ -15,14 +15,12 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
-#include <cassert>
 #include <codec/state.h>
 
-extern "C" {
-#include <libswresample/swresample.h>
-}
-
 #include <util/log.h>
+
+#include <algorithm>
+#include <cstring>
 
 /* PSVita ADPCM table */
 static const int16_t hevag_coefs[128][4] = {
@@ -166,6 +164,9 @@ static int nibble_lookup[16] = { 0, 1, 2, 3, 4, 5, 6, 7, -8, -7, -6, -5, -4, -3,
  * Implementation used from vgmstream project, code by bnnm and korenkonder.
  */
 bool PCMDecoderState::send(const uint8_t *data, uint32_t size) {
+    // A failed send must not leave the audio of the one before
+    final_result.clear();
+
     const std::uint8_t *source_transformed = data;
     std::uint32_t produced_samples = 0;
 
@@ -261,21 +262,8 @@ bool PCMDecoderState::send(const uint8_t *data, uint32_t size) {
         produced_samples = size / sizeof(std::int16_t) / source_channels;
     }
 
-    // Try to resample if necessary
-    SwrContext *swr = (source_channels == 2) ? swr_stereo : swr_mono_to_stereo;
-
-    const int dest_count = swr_get_out_samples(swr, produced_samples);
-
-    final_result.resize(sizeof(float) * dest_count * 2);
-    if (dest_count == 0) {
-        return true;
-    }
-
-    std::uint8_t *dest_data = &final_result[0];
-
-    // the result value contains the actual amount of converted sample, but it should be the same as
-    // dest_count because we are not resampling
-    const int result = swr_convert(swr, &dest_data, dest_count, &source_transformed, produced_samples);
+    final_result.resize(static_cast<size_t>(produced_samples) * sizeof(float) * 2);
+    convert_s16_to_stereo_float(source_transformed, source_channels, produced_samples, final_result.data());
     return true;
 }
 
@@ -296,28 +284,27 @@ PCMDecoderState::PCMDecoderState(const float dest_frequency)
     , source_channels(2)
     , source_frequency(48000.0f)
     , he_adpcm(false) {
-    AVChannelLayout layout_mono = AV_CHANNEL_LAYOUT_MONO;
-    AVChannelLayout layout_stereo = AV_CHANNEL_LAYOUT_STEREO;
-
-    // we are not resampling, we don't care about the sample rate
-    int ret = swr_alloc_set_opts2(&swr_mono_to_stereo,
-        &layout_stereo, AV_SAMPLE_FMT_FLT, 48000,
-        &layout_mono, AV_SAMPLE_FMT_S16, 48000,
-        0, nullptr);
-    assert(ret == 0);
-
-    swr_init(swr_mono_to_stereo);
-
-    ret = swr_alloc_set_opts2(&swr_stereo,
-        &layout_stereo, AV_SAMPLE_FMT_FLT, 48000,
-        &layout_stereo, AV_SAMPLE_FMT_S16, 48000,
-        0, nullptr);
-    assert(ret == 0);
-
-    swr_init(swr_stereo);
 }
 
-PCMDecoderState::~PCMDecoderState() {
-    swr_free(&swr_mono_to_stereo);
-    swr_free(&swr_stereo);
+void convert_s16_to_stereo_float(const uint8_t *source, const uint32_t channels, const uint32_t frames, uint8_t *dest) {
+    constexpr float scale = 1.0f / 32768.0f;
+    const uint32_t right_channel = channels > 1 ? 1 : 0;
+    const size_t frame_size = channels * sizeof(int16_t);
+    // The guest's samples and the caller's bytes may be unaligned
+    for (uint32_t i = 0; i < frames; i++) {
+        int16_t left, right;
+        std::memcpy(&left, source + i * frame_size, sizeof(left));
+        std::memcpy(&right, source + i * frame_size + right_channel * sizeof(int16_t), sizeof(right));
+        const float frame[2] = { left * scale, right * scale };
+        std::memcpy(dest + i * sizeof(frame), frame, sizeof(frame));
+    }
+}
+
+void interleave_planes(const uint8_t *const *planes, const uint32_t channels, const uint32_t frames, const uint32_t sample_size, uint8_t *dest) {
+    for (uint32_t i = 0; i < frames; i++) {
+        for (uint32_t ch = 0; ch < channels; ch++) {
+            std::memcpy(dest, planes[ch] + static_cast<size_t>(i) * sample_size, sample_size);
+            dest += sample_size;
+        }
+    }
 }

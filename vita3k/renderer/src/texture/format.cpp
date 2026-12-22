@@ -16,6 +16,8 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -24,6 +26,7 @@
 #include <gxm/types.h>
 #include <renderer/functions.h>
 #include <renderer/pvrt-dec.h>
+#include <util/float_to_half.h>
 #include <util/log.h>
 
 namespace renderer::texture {
@@ -177,18 +180,53 @@ uint32_t decompress_compressed_texture(SceGxmTextureBaseFormat fmt, void *dest, 
     return 0;
 }
 
-void decompress_packed_float_e5m9m9m9(SceGxmTextureBaseFormat fmt, void *dest, const void *data, const uint32_t width, const uint32_t height) {
-    const uint32_t *in = static_cast<const uint32_t *>(data);
-    uint16_t *out = static_cast<uint16_t *>(dest);
-
-    for (uint32_t in_offset = 0, out_offset = 0; in_offset < width * height; ++in_offset) {
-        const uint32_t packed = in[in_offset];
-        const uint16_t exponent = static_cast<uint16_t>(packed >> 17);
-
-        out[out_offset++] = exponent | ((packed & (0x1FF << 18)) >> 17);
-        out[out_offset++] = exponent | ((packed & (0x1FF << 9)) >> 8);
-        out[out_offset++] = exponent | ((packed & 0x1FF) << 1);
+// f16 value of every bit pattern of a normalized channel
+template <uint32_t bits, bool is_signed>
+static std::array<uint16_t, 1 << bits> normalized_channel_table() {
+    std::array<uint16_t, 1 << bits> table;
+    constexpr int32_t count = 1 << bits;
+    constexpr float max_value = static_cast<float>(is_signed ? (count / 2 - 1) : (count - 1));
+    for (int32_t i = 0; i < count; i++) {
+        const int32_t value = (is_signed && i >= count / 2) ? (i - count) : i;
+        table[i] = util::encode_flt16(std::max(static_cast<float>(value) / max_value, -1.0f));
     }
+    return table;
+}
+
+static constexpr uint16_t F16_ONE = 0x3C00;
+
+void convert_s5s5u6_to_f16f16f16f16(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format) {
+    static const auto s5_to_f16 = normalized_channel_table<5, true>();
+    static const auto u6_to_f16 = normalized_channel_table<6, false>();
+
+    auto dst = static_cast<std::array<uint16_t, 4> *>(dest);
+    auto src = static_cast<const uint16_t *>(data);
+
+    // blue is the unsigned channel, U6S5S5_BGR has it in the upper bits and S5S5U6_RGB in the lower bits
+    // the channels are written from the lowest bits up, the swizzle then puts them in order
+    if (format == SCE_GXM_TEXTURE_FORMAT_S5S5U6_RGB) {
+        for (uint32_t i = 0; i < width * height; i++)
+            dst[i] = { u6_to_f16[src[i] & 0x3F], s5_to_f16[(src[i] >> 6) & 0x1F], s5_to_f16[src[i] >> 11], F16_ONE };
+    } else {
+        for (uint32_t i = 0; i < width * height; i++)
+            dst[i] = { s5_to_f16[src[i] & 0x1F], s5_to_f16[(src[i] >> 5) & 0x1F], u6_to_f16[src[i] >> 10], F16_ONE };
+    }
+}
+
+void convert_x8s8s8u8_to_f16f16f16f16(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format) {
+    static const auto s8_to_f16 = normalized_channel_table<8, true>();
+    static const auto u8_to_f16 = normalized_channel_table<8, false>();
+
+    auto dst = static_cast<std::array<uint16_t, 4> *>(dest);
+    auto src = static_cast<const uint32_t *>(data);
+
+    // red is the unsigned channel, X8S8S8U8_1BGR has it in the lower bits and X8U8S8S8_1RGB in bits 16 to 23
+    const bool is_red_upper = format == SCE_GXM_TEXTURE_FORMAT_X8U8S8S8_1RGB;
+    const auto &lower_to_f16 = is_red_upper ? s8_to_f16 : u8_to_f16;
+    const auto &upper_to_f16 = is_red_upper ? u8_to_f16 : s8_to_f16;
+
+    for (uint32_t i = 0; i < width * height; i++)
+        dst[i] = { lower_to_f16[src[i] & 0xFF], s8_to_f16[(src[i] >> 8) & 0xFF], upper_to_f16[(src[i] >> 16) & 0xFF], F16_ONE };
 }
 
 void convert_x8u24_to_u24x8(void *dest, const void *data, const uint32_t width, const uint32_t height) {
@@ -468,12 +506,13 @@ uint32_t get_compressed_size(SceGxmTextureBaseFormat base_format, uint32_t width
 // This BC decompression code is based on code from AMD GPUOpen's Compressonator
 
 /**
- * \brief Decompresses one block of a BC1 texture and stores the resulting pixels at the appropriate offset in 'image'.
+ * \brief Decompresses the color part of one block of a BC1, BC2 or BC3 texture and stores the resulting pixels at the appropriate offset in 'image'.
  *
- * \param block_storage     pointer to the block to decompress.
+ * \param block_storage     pointer to the color block to decompress.
  * \param image             pointer to image where the decompressed pixel data should be stored.
+ * \param always_4_colors   ignore the order of the two colors, only BC1 uses it to select the mode with 3 colors.
  **/
-static void decompress_block_bc1(const uint8_t *block_storage, uint32_t *image) {
+static void decompress_block_color(const uint8_t *block_storage, uint32_t *image, const bool always_4_colors) {
     std::uint16_t n0 = static_cast<std::uint16_t>((block_storage[1] << 8) | block_storage[0]);
     std::uint16_t n1 = static_cast<std::uint16_t>((block_storage[3] << 8) | block_storage[2]);
 
@@ -497,7 +536,7 @@ static void decompress_block_bc1(const uint8_t *block_storage, uint32_t *image) 
     std::uint32_t c0 = 0xFF000000 | (b0 << 16) | (g0 << 8) | r0;
     std::uint32_t c1 = 0xFF000000 | (b1 << 16) | (g1 << 8) | r1;
 
-    if (n0 > n1) {
+    if (always_4_colors || n0 > n1) {
         std::uint8_t r2 = static_cast<uint8_t>((2 * r0 + r1 + 1) / 3);
         std::uint8_t r3 = static_cast<uint8_t>((2 * r1 + r0 + 1) / 3);
         std::uint8_t g2 = static_cast<uint8_t>((2 * g0 + g1 + 1) / 3);
@@ -551,6 +590,16 @@ static void decompress_block_bc1(const uint8_t *block_storage, uint32_t *image) 
             }
         }
     }
+}
+
+/**
+ * \brief Decompresses one block of a BC1 texture and stores the resulting pixels at the appropriate offset in 'image'.
+ *
+ * \param block_storage     pointer to the block to decompress.
+ * \param image             pointer to image where the decompressed pixel data should be stored.
+ **/
+static void decompress_block_bc1(const uint8_t *block_storage, uint32_t *image) {
+    decompress_block_color(block_storage, image, false);
 }
 
 /**
@@ -668,7 +717,7 @@ static void decompress_block_alpha_signed(const uint8_t *block_storage, uint8_t 
  * \param image             pointer to image where the decompressed pixel data should be stored.
  **/
 static void decompress_block_bc2(const uint8_t *block_storage, uint32_t *image) {
-    decompress_block_bc1(block_storage + 8, image);
+    decompress_block_color(block_storage + 8, image, true);
 
     for (int i = 0; i < 8; i++) {
         image[2 * i] = (((block_storage[i] & 0x0F) | ((block_storage[i] & 0x0F) << 4)) << 24) | (image[2 * i] & 0x00FFFFFF);
@@ -683,7 +732,7 @@ static void decompress_block_bc2(const uint8_t *block_storage, uint32_t *image) 
  * \param image             pointer to image where the decompressed pixel data should be stored.
  **/
 static void decompress_block_bc3(const uint8_t *block_storage, uint32_t *image) {
-    decompress_block_bc1(block_storage + 8, image);
+    decompress_block_color(block_storage + 8, image, true);
     decompress_block_alpha(block_storage, reinterpret_cast<std::uint8_t *>(image), 3, 4);
 }
 

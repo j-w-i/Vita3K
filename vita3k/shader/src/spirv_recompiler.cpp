@@ -1087,7 +1087,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     if (program_type == SceGxmProgramType::Vertex) {
         // Create the default reg uniform buffer
-        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32 };
+        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32 };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1112,6 +1112,10 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_VERT_UNIFORM_MEMBER(z_offset);
         ADD_VERT_UNIFORM_MEMBER(z_scale);
         ADD_VERT_UNIFORM_MEMBER(unclamped_depth);
+        ADD_VERT_UNIFORM_MEMBER(point_size);
+        ADD_VERT_UNIFORM_MEMBER(point_size_scale);
+        ADD_VERT_UNIFORM_MEMBER(point_size_min);
+        ADD_VERT_UNIFORM_MEMBER(point_size_max);
 
 #undef ADD_VERT_UNIFORM_MEMBER
 #define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                \
@@ -1137,7 +1141,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     }
 
     if (program_type == SceGxmProgramType::Fragment) {
-        std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, f32, f32, b.makeUintType(32) };
+        std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, b.makeUintType(32) };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1156,8 +1160,6 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     b.addMemberDecoration(render_buf_type, FRAG_UNIFORM_##name, spv::DecorationOffset, static_cast<int>(offsetof(RenderFragUniformBlock, name))); \
     b.addMemberName(render_buf_type, FRAG_UNIFORM_##name, #name)
 
-        ADD_FRAG_UNIFORM_MEMBER(back_disabled);
-        ADD_FRAG_UNIFORM_MEMBER(front_disabled);
         ADD_FRAG_UNIFORM_MEMBER(writing_mask);
         ADD_FRAG_UNIFORM_MEMBER(use_raw_image);
         ADD_FRAG_UNIFORM_MEMBER(res_multiplier);
@@ -1869,6 +1871,10 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
     o_op.num = 0;
     o_op.swizzle = SWIZZLE_CHANNEL_4_DEFAULT;
 
+    const auto load_uniform = [&](const VertUniformFieldId field) {
+        return b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(field) }), spv::NoPrecision);
+    };
+
     for (const auto &[vo, properties] : vertex_properties_map) {
         if (vertex_outputs & vo) {
             // TODO: use real component_count, for now only force PSIZE to have a component count of 1 and other to 4
@@ -2014,6 +2020,9 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 cond_builder.makeEndIf();
             } else if (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE) {
                 b.addDecoration(out_var, spv::DecorationBuiltIn, spv::BuiltInPointSize);
+                // The size is in pixels of the guest
+                o_val = b.createBinOp(spv::OpFMul, out_type, o_val, load_uniform(VERT_UNIFORM_point_size_scale));
+                o_val = b.createBuiltinCall(out_type, utils.std_builtins, GLSLstd450FClamp, { o_val, load_uniform(VERT_UNIFORM_point_size_min), load_uniform(VERT_UNIFORM_point_size_max) });
                 b.createStore(o_val, out_var);
             } else if (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR0 || vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR1) {
                 const spv::Id zero = utils::make_uniform_vector_from_type(b, out_type, 0.0f);
@@ -2028,13 +2037,21 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
         }
     }
 
+    if (!(vertex_outputs & SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE)) {
+        // The size is undefined for a draw of points if the shader does not write it, it is ignored by the other draws
+        const spv::Id point_size_var = b.createVariable(spv::NoPrecision, spv::StorageClassOutput, b.makeFloatType(32), "v_Psize");
+        b.addDecoration(point_size_var, spv::DecorationBuiltIn, spv::BuiltInPointSize);
+        translation_state.interfaces.push_back(point_size_var);
+        b.createStore(load_uniform(VERT_UNIFORM_point_size), point_size_var);
+    }
+
     b.makeReturn(false);
     b.setBuildPoint(last_build_point);
 
     return vert_fin_func;
 }
 
-static spv::Function *make_frag_initialize_function(spv::Builder &b, TranslationState &translate_state, bool discard_disabled_side) {
+static spv::Function *make_frag_initialize_function(spv::Builder &b, TranslationState &translate_state) {
     std::vector<std::vector<spv::Decoration>> decorations;
 
     spv::Block *frag_init_block;
@@ -2044,41 +2061,13 @@ static spv::Function *make_frag_initialize_function(spv::Builder &b, Translation
         spv::NoPrecision, b.makeVoidType(), "frag_init", {}, {},
         decorations, &frag_init_block);
 
-    if (translate_state.default_frag_depth_id != spv::NoResult) {
-        const auto f32 = b.makeFloatType(32);
-        const auto value = b.createLoad(translate_state.window_depth_id, spv::NoPrecision);
-        const auto depth = b.createCompositeExtract(value, f32, 0);
-        const auto flag = b.createCompositeExtract(value, f32, 1);
-        const auto active = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), flag, b.makeFloatConstant(0.5f));
-        const auto ordinary_depth = b.createCompositeExtract(b.createLoad(translate_state.frag_coord_id, spv::NoPrecision), f32, 2);
-        b.createStore(b.createTriOp(spv::OpSelect, f32, active, depth, ordinary_depth), translate_state.default_frag_depth_id);
-    }
-
-    if (!discard_disabled_side) {
-        b.makeReturn(false);
-        b.setBuildPoint(last_build_point);
-        return frag_init_func;
-    }
-
-    // Note! We use CCW as Front face, however we invert the coordinates so the front face is actually CW, identical to GXM (GXM also has front-face as CW)
-    spv::Id booltype = b.makeBoolType();
-    spv::Id zero = b.makeFloatConstant(0.0f);
-
-    spv::Id front_disabled = utils::create_access_chain(b, spv::StorageClassUniform, translate_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_front_disabled) });
-    spv::Id back_disabled = utils::create_access_chain(b, spv::StorageClassUniform, translate_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_back_disabled) });
-    const spv::Id front_facing = b.createLoad(translate_state.front_facing_id, spv::NoPrecision);
-
-    spv::Id pred = b.createOp(spv::OpLogicalAnd, booltype, { b.createBinOp(spv::OpFOrdNotEqual, booltype, b.createLoad(front_disabled, spv::NoPrecision), zero), front_facing });
-
-    spv::Builder::If front_disabled_cond_builder(pred, spv::SelectionControlMaskNone, b);
-    b.makeStatementTerminator(spv::OpKill, "kill");
-    front_disabled_cond_builder.makeEndIf();
-
-    pred = b.createOp(spv::OpLogicalAnd, booltype, { b.createBinOp(spv::OpFOrdNotEqual, booltype, b.createLoad(back_disabled, spv::NoPrecision), zero), b.createUnaryOp(spv::OpLogicalNot, booltype, front_facing) });
-
-    spv::Builder::If back_disabled_cond_builder(pred, spv::SelectionControlMaskNone, b);
-    b.makeStatementTerminator(spv::OpKill, "kill");
-    back_disabled_cond_builder.makeEndIf();
+    const auto f32 = b.makeFloatType(32);
+    const auto value = b.createLoad(translate_state.window_depth_id, spv::NoPrecision);
+    const auto depth = b.createCompositeExtract(value, f32, 0);
+    const auto flag = b.createCompositeExtract(value, f32, 1);
+    const auto active = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), flag, b.makeFloatConstant(0.5f));
+    const auto ordinary_depth = b.createCompositeExtract(b.createLoad(translate_state.frag_coord_id, spv::NoPrecision), f32, 2);
+    b.createStore(b.createTriOp(spv::OpSelect, f32, active, depth, ordinary_depth), translate_state.default_frag_depth_id);
 
     b.makeReturn(false);
     b.setBuildPoint(last_build_point);
@@ -2223,8 +2212,8 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
 
     if (!translation_state.is_maskupdate) {
         if (program.is_fragment()) {
-            if (!translation_state.is_vulkan && (features.discard_disabled_side || translation_state.default_frag_depth_id != spv::NoResult))
-                begin_hook_func = make_frag_initialize_function(b, translation_state, features.discard_disabled_side);
+            if (!translation_state.is_vulkan && translation_state.default_frag_depth_id != spv::NoResult)
+                begin_hook_func = make_frag_initialize_function(b, translation_state);
 
             end_hook_func = make_frag_finalize_function(b, parameters, program, utils, features, translation_state);
         } else {

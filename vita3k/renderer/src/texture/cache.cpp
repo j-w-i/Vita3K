@@ -396,8 +396,8 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
     const SceGxmTextureFormat fmt = gxm::get_format(gxm_texture);
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(fmt);
 
-    if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_YUV422 && gxm_texture.texture_type() != SCE_GXM_TEXTURE_LINEAR && gxm_texture.texture_type() != SCE_GXM_TEXTURE_LINEAR_STRIDED) {
-        LOG_ERROR_ONCE("Unimplemented non-linear YUV422 texture (type 0x{:0X}), please report it to the developers.", fmt::underlying(gxm_texture.texture_type()));
+    if (gxm::is_yuv_format(base_format) && gxm_texture.texture_type() != SCE_GXM_TEXTURE_LINEAR && gxm_texture.texture_type() != SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+        LOG_ERROR_ONCE("Unimplemented non-linear YUV texture (type 0x{:0X}), please report it to the developers.", fmt::underlying(gxm_texture.texture_type()));
         return;
     }
 
@@ -497,8 +497,9 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         switch (texture_type) {
         case SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY:
         case SCE_GXM_TEXTURE_CUBE_ARBITRARY:
-            pixels_per_stride = next_power_of_two(width);
-            memory_height = next_power_of_two(height);
+            // the size of a mip in memory comes from the first level, which is rounded up before it is halved
+            pixels_per_stride = layout_width;
+            memory_height = layout_height;
             break;
         case SCE_GXM_TEXTURE_LINEAR_STRIDED:
             pixels_per_stride = gxm::get_stride_in_bytes(gxm_texture) / bytes_per_pixel;
@@ -524,8 +525,6 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
                     static_cast<const uint8_t *>(pixels), pixels_per_stride, memory_height, get_texture_palette(gxm_texture, mem));
             }
             pixels = texture_data_decompressed.data();
-            bytes_per_pixel = 4;
-            bpp = 32;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP:
@@ -542,8 +541,6 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
             // this actually also unswizzles the texture
             decompress_compressed_texture(base_format, texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
-            bytes_per_pixel = 4;
-            bpp = 32;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
             pixels = texture_data_decompressed.data();
             break;
@@ -553,23 +550,20 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             convert_U8U3U3U2_to_U8U8U8U8(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
             pixels = texture_data_decompressed.data();
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
-            bpp = 32;
             break;
-        case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
-            // this format is supported on all GPUs with vulkan
-            if (is_vulkan && support_e5rgb9) {
-                LOG_INFO_ONCE("Your device support SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9");
-                break;
-            }
-            texture_data_decompressed.resize(pixels_per_stride * memory_height * 6);
-            decompress_packed_float_e5m9m9m9(base_format, texture_data_decompressed.data(), pixels, width, memory_height);
+        case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
+        case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
+            // no GPU format mixes signed and unsigned channels
+            texture_data_decompressed.resize(pixels_per_stride * memory_height * 8);
+            if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6)
+                convert_s5s5u6_to_f16f16f16f16(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, fmt);
+            else
+                convert_x8s8s8u8_to_f16f16f16f16(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, fmt);
             pixels = texture_data_decompressed.data();
+            upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
-            if (is_vulkan && support_a2rgb10) {
-                LOG_INFO_ONCE("Your device support SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10");
-                break;
-            }
+            // no GPU format has 10-bit floats with a 2-bit alpha
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 8);
             convert_u2f10f10f10_to_f16f16f16f16(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, fmt);
             pixels = texture_data_decompressed.data();
@@ -577,11 +571,8 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
-            if (is_vulkan && support_x8d24) {
-                LOG_INFO_ONCE("Your device support SCE_GXM_TEXTURE_BASE_FORMAT_X8U24");
-                break;
-            } else if (is_vulkan) {
-                // d24_u8 or x8_d24 is not supported on all GPUs (thanks AMD)
+            if (is_vulkan) {
+                // the image is always created as f32, d24_u8 or x8_d24 is not supported on all GPUs (thanks AMD)
                 convert_x8u24_to_f32(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, fmt);
                 upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_F32;
             } else {
@@ -600,25 +591,32 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_F32;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2:
-        case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3:
-            texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
-            yuv420_texture_to_rgb(yuv_conversion_cache, texture_data_decompressed.data(),
-                static_cast<const uint8_t *>(pixels), pixels_per_stride, memory_height, layout_width, layout_height,
+        case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3: {
+            // swscale converts blocks of up to 32 pixels and writes the whole last block of a line
+            const uint32_t converted_stride = align(pixels_per_stride, 32);
+            texture_data_decompressed.resize(converted_stride * memory_height * 4);
+            yuv420_texture_to_rgb(yuv_conversion_cache, texture_data_decompressed.data(), converted_stride,
+                static_cast<const uint8_t *>(pixels), pixels_per_stride, memory_height, align(layout_width, align_width), align(layout_height, align_height),
                 base_format == SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3);
+            pixels_per_stride = converted_stride;
             pixels = texture_data_decompressed.data();
-            bpp = 32;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
             break;
+        }
         case SCE_GXM_TEXTURE_BASE_FORMAT_YUV422:
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
             yuv422_texture_to_rgba(texture_data_decompressed.data(), static_cast<const uint8_t *>(pixels), pixels_per_stride, memory_height, fmt);
             pixels = texture_data_decompressed.data();
-            bytes_per_pixel = 4;
-            bpp = 32;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
             break;
         default:
             break;
+        }
+
+        // the steps below work on the converted texels
+        if (upload_format != base_format) {
+            bpp = gxm::bits_per_pixel(upload_format);
+            bytes_per_pixel = (bpp + 7) >> 3;
         }
 
         if (texture_type == SCE_GXM_TEXTURE_TILED && gxm::is_etc_format(base_format))

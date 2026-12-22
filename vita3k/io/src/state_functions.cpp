@@ -29,10 +29,12 @@
 
 #include <io/state.h>
 #include <mem/functions.h>
+#include <mem/host_access.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <limits>
+#include <vector>
 
 static const uint32_t page_size = []() -> uint32_t {
 #ifdef _WIN32
@@ -50,15 +52,34 @@ static void touch_input_byte(volatile uint8_t *input_addr, size_t index) {
     input_addr[index] = value;
 }
 
-// Moves size bytes at offset of the host file with transfer, which can stop short
-template <typename Transfer>
-static SceOff transfer_all(const SceSize size, const SceOff offset, const Transfer &transfer) {
+// Whether a host call failed because it can't access the memory it was given
+static bool memory_refused() {
+#ifdef _WIN32
+    // The runtime has no errno for it
+    unsigned long error = 0;
+    _get_doserrno(&error);
+    if (error == ERROR_NOACCESS)
+        return true;
+#endif
+    return errno == EFAULT;
+}
+
+// Moves size bytes at offset of the host file with transfer, which can stop short. A host call doesn't wait
+// for guest memory that is protected or on its way to another place, so transfer_copy, which moves the bytes
+// through a buffer, goes on from there.
+template <typename Transfer, typename TransferCopy>
+static SceOff transfer_all(const SceSize size, const SceOff offset, const Transfer &transfer, const TransferCopy &transfer_copy) {
     // The most bytes a host call takes everywhere
     constexpr SceSize step_max = 0x40000000;
+    constexpr SceSize copy_max = 0x100000;
     SceOff done = 0;
     while (done < size) {
         const auto step = static_cast<SceSize>(std::min<SceOff>(size - done, step_max));
-        const auto moved = transfer(done, step, offset + done);
+        SceOff moved = transfer(done, step, offset + done);
+        if (moved < 0 && memory_refused()) {
+            std::vector<uint8_t> copy(std::min<SceSize>(step, copy_max));
+            moved = transfer_copy(done, copy, offset + done);
+        }
         if (moved < 0 && errno == EINTR)
             continue;
         if (moved < 0)
@@ -83,8 +104,7 @@ SceOff FileStats::read_at(void *data, const SceSize size, const SceOff offset) c
         touch_input_byte(input_addr, i);
     touch_input_byte(input_addr, size - 1);
 
-    return transfer_all(size, offset, [&](const SceOff done, const SceSize step, const SceOff at) {
-        uint8_t *const to = static_cast<uint8_t *>(data) + done;
+    const auto read = [this](uint8_t *to, const SceSize step, const SceOff at) -> SceOff {
 #ifdef _WIN32
         // The host position is only used here and in write_at, under the lock of the file
         const int file = _fileno(get_file_pointer());
@@ -92,19 +112,37 @@ SceOff FileStats::read_at(void *data, const SceSize size, const SceOff offset) c
 #else
         return pread(fileno(get_file_pointer()), to, step, static_cast<off_t>(at));
 #endif
-    });
+    };
+    uint8_t *const to = static_cast<uint8_t *>(data);
+    return transfer_all(
+        size, offset, [&](const SceOff done, const SceSize step, const SceOff at) { return read(to + done, step, at); },
+        [&](const SceOff done, std::vector<uint8_t> &copy, const SceOff at) -> SceOff {
+            const SceOff moved = read(copy.data(), static_cast<SceSize>(copy.size()), at);
+            if (moved <= 0 || write_guest_at(to + done, copy.data(), static_cast<uint32_t>(moved)))
+                return moved;
+            errno = EFAULT;
+            return -1;
+        });
 }
 
 SceOff FileStats::write_at(const void *data, const SceSize size, const SceOff offset) const {
-    return transfer_all(size, offset, [&](const SceOff done, const SceSize step, const SceOff at) {
-        const uint8_t *const from = static_cast<const uint8_t *>(data) + done;
+    const auto write = [this](const uint8_t *from, const SceSize step, const SceOff at) -> SceOff {
 #ifdef _WIN32
         const int file = _fileno(get_file_pointer());
         return _lseeki64(file, at, SEEK_SET) < 0 ? -1 : _write(file, from, step);
 #else
         return pwrite(fileno(get_file_pointer()), from, step, static_cast<off_t>(at));
 #endif
-    });
+    };
+    const uint8_t *const from = static_cast<const uint8_t *>(data);
+    return transfer_all(
+        size, offset, [&](const SceOff done, const SceSize step, const SceOff at) { return write(from + done, step, at); },
+        [&](const SceOff done, std::vector<uint8_t> &copy, const SceOff at) -> SceOff {
+            if (read_guest_at(copy.data(), from + done, static_cast<uint32_t>(copy.size())))
+                return write(copy.data(), static_cast<SceSize>(copy.size()), at);
+            errno = EFAULT;
+            return -1;
+        });
 }
 
 SceOff FileStats::size() const {

@@ -18,6 +18,7 @@
 #include "host_memory.h"
 
 #include <mem/functions.h>
+#include <mem/host_access.h>
 #include <mem/ptr.h>
 #include <mem/state.h>
 
@@ -30,6 +31,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -59,8 +61,18 @@ static void install_fault_handler();
 
 static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, std::string_view name, bool has_memory = true);
 
-MemShare::MemShare() = default;
-MemShare::~MemShare() = default;
+// How much memory shows twice, for a check without a lock
+static std::atomic<uint32_t> share_count = 0;
+// Whether host memory may move to pages that show twice, which not every GPU driver takes
+static std::atomic<bool> can_share_pages = true;
+
+MemShare::MemShare() {
+    ++share_count;
+}
+
+MemShare::~MemShare() {
+    --share_count;
+}
 
 bool init(MemState &state, const bool use_page_table) {
     state.host_page_size = host_memory::page_size();
@@ -150,10 +162,18 @@ static void update_jit_table(MemState &state, uint32_t start_page, uint32_t page
     }
 }
 
+// One for all the memory there is, so a check from before an init doesn't hold after it
+static std::atomic<uint64_t> access_version = 0;
+
+uint64_t guest_access_version() {
+    return access_version.load(std::memory_order_acquire);
+}
+
 // Sets what the guest may do with page_count pages from start_page on
 static void set_guest_perm(MemState &state, uint32_t start_page, uint32_t page_count, MemPerm perm, uint8_t flags) {
     for (uint32_t page = start_page; page < start_page + page_count; page++)
         state.pages[page].store(static_cast<uint8_t>(perm) | flags);
+    access_version.fetch_add(1, std::memory_order_release);
     update_jit_table(state, start_page, page_count);
 }
 
@@ -507,8 +527,9 @@ static bool is_any_view_mapped(const MemState &state, Address addr) {
     return mapped;
 }
 
-// Takes the fault of an access to the host address addr. Returns whether the access can go again.
-static bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept {
+// Takes the fault of an access to the host address addr, or without faulted ends what an access there would
+// fault on. Returns whether the access can go again.
+static bool handle_access_violation(MemState &state, uint8_t *addr, bool write, bool faulted = true) noexcept {
     const uintptr_t memory_addr = reinterpret_cast<uintptr_t>(state.memory.get());
     const uintptr_t fault_addr = reinterpret_cast<uintptr_t>(addr);
 
@@ -561,6 +582,9 @@ static bool handle_access_violation(MemState &state, uint8_t *addr, bool write) 
             const uint32_t page = vaddr / GUEST_PAGE_SIZE;
             state.pages[page].store(state.pages[page].load() & ~PAGE_STORE_FAULTS);
             update_jit_table(state, page, 1);
+        } else if (!faulted) {
+            // Every change of the state gave the host its access already
+            return true;
         }
         // Else another thread's fault gave the page back already
         refresh_host_access(state, host_page, state.host_page_size);
@@ -577,7 +601,7 @@ static bool handle_access_violation(MemState &state, uint8_t *addr, bool write) 
 
 void notify_write_access(uint8_t *address) noexcept {
     if (MemState *const state = fault_state)
-        static_cast<void>(handle_access_violation(*state, address, true));
+        static_cast<void>(handle_access_violation(*state, address, true, false));
 }
 
 // Ends the first protection an access to the size guest bytes at addr faults on, false when there is
@@ -640,6 +664,50 @@ bool write_guest(MemState &state, Address dst, const void *src, uint32_t size) {
         }
         run_resolves(ended, vaddr, true);
     }
+}
+
+// The guest address of size bytes at a host address where check holds for them, or nothing
+template <typename F>
+static std::optional<Address> find_guest_address(MemState &state, const uint8_t *address, uint32_t size, F check) {
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    // No memory before a game starts and after it ends
+    if (!state.pages)
+        return std::nullopt;
+    const auto host = reinterpret_cast<uintptr_t>(address);
+    const auto memory = reinterpret_cast<uintptr_t>(state.memory.get());
+    Address addr = 0;
+    if (host - memory < TOTAL_MEM_SIZE) {
+        addr = static_cast<Address>(host - memory);
+    } else {
+        const auto it = state.external_mapping.lower_bound(host);
+        if (it == state.external_mapping.end() || host - it->first >= it->second.size)
+            return std::nullopt;
+        addr = static_cast<Address>(host - it->first + it->second.address);
+    }
+    // In page table mode every view of shared memory has the same host address
+    std::optional<Address> found;
+    for_each_view(state, addr, size, [&](uint64_t view, uint64_t view_size) {
+        if (view_size == size && check(state, static_cast<Address>(view), size))
+            found = static_cast<Address>(view);
+        return !found && state.use_page_table;
+    });
+    return found;
+}
+
+bool read_guest_at(void *dst, const uint8_t *address, uint32_t size) {
+    MemState *const state = fault_state;
+    if (!state)
+        return false;
+    const std::optional<Address> addr = find_guest_address(*state, address, size, is_valid_addr_len);
+    return addr && read_guest(*state, dst, *addr, size);
+}
+
+bool write_guest_at(uint8_t *address, const void *src, uint32_t size) {
+    MemState *const state = fault_state;
+    if (!state)
+        return false;
+    const std::optional<Address> addr = find_guest_address(*state, address, size, is_writable_addr_len);
+    return addr && write_guest(*state, *addr, src, size);
 }
 
 void end_protections(MemState &state, Address addr, uint32_t size) {
@@ -859,41 +927,92 @@ bool alias_moves_memory(MemState &state, Address original) {
     return false;
 #else
     const std::lock_guard<std::mutex> lock(state.mutex);
-    return !state.use_page_table && find_view(state, original) == state.shares.end();
+    return !state.use_page_table && can_share_pages && find_view(state, original) == state.shares.end();
+#endif
+}
+
+// Whether the size bytes at both addresses can show the same memory, with the lock held
+static bool can_alias(const MemState &state, Address original, uint32_t size, Address alias) {
+    if (state.use_page_table)
+        return true;
+    if (!can_share_pages)
+        return false;
+    if ((original | alias | size) % state.host_page_size == 0)
+        return true;
+    // The memory next to it is in the same host pages, so they can't show elsewhere
+    LOG_WARN_ONCE("Memory of 0x{:X} bytes at 0x{:X} can't show twice with host pages of 0x{:X} bytes", size, original, state.host_page_size);
+    return false;
+}
+
+// The shared memory whose first view is the size bytes at original, which becomes one when it isn't yet, or
+// null when the host can't, with the lock held
+static std::shared_ptr<MemShare> share_memory(MemState &state, Address original, uint32_t size) {
+    if (const auto known = state.shares.find(original); known != state.shares.end()) {
+        assert(known->second->size == size);
+        return known->second;
+    }
+    auto share = std::make_shared<MemShare>();
+    share->size = size;
+    share->home = original;
+    share->views = { original };
+    if (!state.use_page_table) {
+        // Other threads may use the memory meanwhile. A write waits for the lock in the fault handler.
+        share->pages = std::make_unique<host_memory::SharedPages>();
+        const bool created = share->pages->create(&state.memory[original], size);
+        refresh_host_access(state, original, size, true);
+        if (!created) {
+            LOG_WARN_ONCE("The host can't show memory at two addresses");
+            return nullptr;
+        }
+    }
+    state.shares.emplace(original, share);
+    return share;
+}
+
+std::vector<Address> other_views(MemState &state, Address addr) {
+    std::vector<Address> views;
+    if (share_count.load(std::memory_order_relaxed) == 0)
+        return views;
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    for_each_view(state, addr, 1, [&](uint64_t view, uint64_t) {
+        if (view != addr)
+            views.push_back(static_cast<Address>(view));
+        return true;
+    });
+    return views;
+}
+
+void prepare_alias(MemState &state, Address original, uint32_t size) {
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    // A later try must not move the memory once its user counts on the address
+    if (can_alias(state, original, size, original) && !share_memory(state, original, size))
+        can_share_pages = false;
+}
+
+void check_shared_memory(const std::function<bool(void *, size_t)> &usable) {
+#ifndef __APPLE__
+    constexpr size_t size = KiB(64);
+    uint8_t *const memory = host_memory::reserve(size);
+    if (!memory)
+        return;
+    bool ok = true;
+    {
+        host_memory::SharedPages pages;
+        // Without such pages at all, alias_memory finds that out by itself
+        if (host_memory::commit(memory, size) && pages.create(memory, size) && host_memory::protect(memory, size, MemPerm::ReadWrite))
+            ok = usable(memory, size);
+    }
+    host_memory::release(memory, size);
+    can_share_pages = ok;
 #endif
 }
 
 bool alias_memory(MemState &state, Address original, uint32_t size, Address alias) {
     const std::lock_guard<std::mutex> lock(state.mutex);
-    const auto known = state.shares.find(original);
-    std::shared_ptr<MemShare> share = known == state.shares.end() ? nullptr : known->second;
-    assert(!share || share->size == size);
-
-    if (!state.use_page_table && (original | alias | size) % state.host_page_size) {
-        // The memory next to it is in the same host pages, so they can't show elsewhere
-        LOG_WARN_ONCE("Memory of 0x{:X} bytes at 0x{:X} can't show twice with host pages of 0x{:X} bytes", size, original, state.host_page_size);
+    if (!can_alias(state, original, size, alias))
         return false;
-    }
-
-    if (!share) {
-        share = std::make_shared<MemShare>();
-        share->size = size;
-        share->home = original;
-        share->views = { original };
-        if (!state.use_page_table) {
-            // Other threads may use the memory meanwhile. A write waits for the lock in the fault handler.
-            share->pages = std::make_unique<host_memory::SharedPages>();
-            const bool created = share->pages->create(&state.memory[original], size);
-            refresh_host_access(state, original, size, true);
-            if (!created) {
-                LOG_WARN_ONCE("The host can't show memory at two addresses");
-                return false;
-            }
-        }
-        state.shares.emplace(original, share);
-    }
-
-    if (!state.use_page_table && !share->pages->map_view(&state.memory[alias]))
+    const std::shared_ptr<MemShare> share = share_memory(state, original, size);
+    if (!share || (!state.use_page_table && !share->pages->map_view(&state.memory[alias])))
         return false;
     share->views.push_back(alias);
     state.shares.emplace(alias, share);
@@ -1032,6 +1151,7 @@ void allow_guest(MemState &state, Address address, uint32_t size, bool store, bo
             bits &= ~PAGE_NO_EXECUTE;
         state.pages[page].store(bits);
     }
+    access_version.fetch_add(1, std::memory_order_release);
     update_jit_table(state, first, count);
     refresh_host_access(state, address, size);
 }
@@ -1132,11 +1252,13 @@ void deinit_mem(MemState &state) {
     const std::lock_guard<std::mutex> lock(state.mutex);
     state.protect_tree.clear();
     state.shares.clear();
+    can_share_pages = true;
 
     state.memory.reset();
     state.alloc_table.reset();
     state.allocator.reset();
     state.pages.reset();
+    access_version.fetch_add(1, std::memory_order_release);
     state.page_name_map.clear();
     state.page_table.reset();
     state.jit_page_table.reset();

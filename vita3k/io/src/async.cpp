@@ -17,9 +17,12 @@
 
 #include <io/async.h>
 
+#include <io/io.h>
+#include <util/log.h>
 #include <util/thread.h>
 
 #include <algorithm>
+#include <exception>
 #include <string>
 #include <utility>
 
@@ -32,15 +35,13 @@ void AsyncQueue::submit(const SceUID uid, const SceUID fd, const int priority, W
     add(std::make_shared<Request>(Request{ uid, fd, priority, State::queued, std::move(work), std::move(finish) }));
 }
 
-void AsyncQueue::submit_close(const SceUID uid, const SceUID fd, int priority, Work work, Finish finish) {
+void AsyncQueue::submit_close(const SceUID uid, const SceUID fd, const int priority, Work work, Finish finish) {
     const std::lock_guard lock(mutex);
-    if (const auto descriptor = descriptors.find(fd); descriptor != descriptors.end()) {
-        for (int worse = priority + 1; worse <= IO_PRIORITY_MAX; worse++) {
-            if (descriptor->second[worse] != 0)
-                priority = worse;
-        }
-    }
-    add(std::make_shared<Request>(Request{ uid, fd, priority, State::queued, std::move(work), std::move(finish) }));
+    const auto descriptor = descriptors.find(fd);
+    // Behind requests of its own priority the queue keeps the order
+    const bool wait = descriptor != descriptors.end()
+        && std::ranges::any_of(descriptor->second, [&](const RequestPtr &request) { return request->state == State::held || request->priority != priority; });
+    add(std::make_shared<Request>(Request{ uid, fd, priority, wait ? State::held : State::queued, std::move(work), std::move(finish) }));
 }
 
 void AsyncQueue::add(const RequestPtr &request) {
@@ -48,7 +49,12 @@ void AsyncQueue::add(const RequestPtr &request) {
         return;
     requests.emplace(request->uid, request);
     if (request->fd != 0)
-        descriptors[request->fd][request->priority]++;
+        descriptors[request->fd].push_back(request);
+    if (request->state == State::queued)
+        enqueue(request);
+}
+
+void AsyncQueue::enqueue(const RequestPtr &request) {
     Level &level = levels[request->priority];
     level.queue.push_back(request);
     if (!level.worker.joinable())
@@ -68,7 +74,14 @@ void AsyncQueue::run(const int priority) {
         level.queue.pop_front();
         request->state = State::running;
         lock.unlock();
-        const SceInt64 result = request->work();
+        SceInt64 result;
+        try {
+            result = request->work();
+        } catch (const std::exception &error) {
+            // Nothing above would catch it
+            LOG_ERROR("Async io request {} failed: {}", log_hex(request->uid), error.what());
+            result = SCE_ERROR_ERRNO_EIO;
+        }
         lock.lock();
         request->state = State::finished;
         leave_descriptor(*request);
@@ -83,11 +96,18 @@ void AsyncQueue::leave_descriptor(const Request &request) {
     const auto descriptor = descriptors.find(request.fd);
     if (descriptor == descriptors.end())
         return;
-    descriptor->second[request.priority]--;
-    if (std::ranges::any_of(descriptor->second, [](const int count) { return count != 0; }))
+    std::vector<RequestPtr> &pending = descriptor->second;
+    std::erase_if(pending, [&](const RequestPtr &other) { return other.get() == &request; });
+    if (pending.empty()) {
+        descriptors.erase(descriptor);
+        descriptor_left.notify_all();
         return;
-    descriptors.erase(descriptor);
-    descriptor_left.notify_all();
+    }
+    const RequestPtr &first = pending.front();
+    if (first->state == State::held && !stopping) {
+        first->state = State::queued;
+        enqueue(first);
+    }
 }
 
 AsyncQueue::Cancel AsyncQueue::cancel(const SceUID uid) {
@@ -126,11 +146,14 @@ void AsyncQueue::stop() {
     {
         const std::lock_guard lock(mutex);
         stopping = true;
+        std::erase_if(requests, [&](const auto &entry) {
+            const RequestPtr &request = entry.second;
+            if (request->state != State::held && request->state != State::queued)
+                return false;
+            leave_descriptor(*request);
+            return true;
+        });
         for (Level &level : levels) {
-            for (const RequestPtr &request : level.queue) {
-                leave_descriptor(*request);
-                requests.erase(request->uid);
-            }
             level.queue.clear();
             level.submitted.notify_all();
         }

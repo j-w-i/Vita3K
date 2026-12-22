@@ -24,3 +24,17 @@ add_library(
 target_include_directories(ngs PUBLIC include)
 target_link_libraries(ngs PUBLIC codec)
 target_link_libraries(ngs PRIVATE util mem kernel cpu ffmpeg)
+
+if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
+	add_executable(
+		ngs-tests
+		tests/codec_tests.cpp
+		tests/module_tests.cpp
+		tests/ngs_test.h
+		tests/scheduler_tests.cpp
+		tests/voice_tests.cpp
+	)
+
+	target_link_libraries(ngs-tests PRIVATE ngs cpu googletest kernel mem util)
+	add_test(NAME ngs COMMAND ngs-tests)
+endif()

@@ -25,9 +25,11 @@
 
 #include <dirent.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 
 using FilePtr = std::unique_ptr<FILE, decltype(&std::fclose)>;
 
@@ -37,6 +39,33 @@ int create_new_file(const fs::path &path);
 
 // Renames an entry in one host step that fails when the new name already has an entry
 std::error_code rename_no_replace(const fs::path &from, const fs::path &to);
+
+// Names for files that are only used while this object lives. The files of a process that was killed stay
+// behind, so the first object for a directory and name after that deletes them.
+class TemporaryFiles {
+public:
+    // The files are called <name>_*, and <name>.lock tells other processes that they are in use
+    TemporaryFiles(const fs::path &directory, const std::string &name);
+    ~TemporaryFiles();
+    TemporaryFiles(const TemporaryFiles &) = delete;
+    TemporaryFiles &operator=(const TemporaryFiles &) = delete;
+
+    // A path no other call gives, here or in another process
+    fs::path make_path(const std::string &extension);
+
+private:
+    void delete_leftovers() const;
+
+    const fs::path directory;
+    const std::string name;
+    const uint32_t tag;
+    std::atomic<uint32_t> count = 0;
+#ifdef _WIN32
+    void *lock;
+#else
+    int lock;
+#endif
+};
 
 // A time in microseconds since 1970
 using HostTime = std::int64_t;

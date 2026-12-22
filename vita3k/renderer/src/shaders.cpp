@@ -78,7 +78,7 @@ static bool is_record(const std::string &file_name) {
 }
 
 // Whether the backend generated the file, see load_shader_generic and the pipeline cache.
-// OpenGL tags its version with the per-pixel tests the shaders have (v24nm-, v24nsspv-, ...).
+// OpenGL tags its version with the per-pixel tests the shaders have (v24nm-, v24nmspv-, ...).
 static bool is_generated_by(Backend backend, const std::string &file_name) {
     if (backend == Backend::Vulkan)
         return file_name.starts_with(fmt::format("vk{}-", shader::CURRENT_VERSION)) || file_name.starts_with(fmt::format("pipeline-cache-vk{}", shader::CURRENT_VERSION));

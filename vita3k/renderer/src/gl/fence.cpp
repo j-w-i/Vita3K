@@ -24,8 +24,7 @@
 namespace renderer::gl {
 
 Fence::Fence()
-    : sync_(nullptr)
-    , signaled_(false) {
+    : sync_(nullptr) {
 }
 
 Fence::~Fence() {
@@ -35,11 +34,9 @@ Fence::~Fence() {
 }
 
 void Fence::insert() {
-    if (sync_ && !signaled_) {
-        if (!wait_for_signal()) {
-            LOG_ERROR("Unable to wait for previous sync to be done!");
-            return;
-        }
+    // a newer fence is only signaled after an older one
+    if (sync_) {
+        glDeleteSync(sync_);
     }
 
     sync_ = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -49,57 +46,20 @@ void Fence::insert() {
 }
 
 bool Fence::wait_for_signal() {
-    if (signaled_) {
-        if (sync_) {
-            glDeleteSync(sync_);
-            sync_ = nullptr;
-        }
-
+    if (!sync_) {
         return true;
     }
 
-    GLenum error = GL_WAIT_FAILED;
-    bool is_done = false;
-    bool check_status = false;
-
-    while (!is_done) {
-        if (!check_status) {
-            error = glClientWaitSync(sync_, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
-
-            switch (error) {
-            case GL_TIMEOUT_EXPIRED:
-                check_status = true;
-                continue;
-
-            case GL_ALREADY_SIGNALED:
-            case GL_CONDITION_SATISFIED:
-                is_done = true;
-                break;
-
-            default:
-                LOG_ERROR("Unknown error while retrieving wait sync result {}", error);
-                is_done = true;
-                break;
-            }
-        } else {
-            // Get the status
-            GLint length = 0;
-            GLint status = GL_UNSIGNALED;
-
-            glGetSynciv(sync_, GL_SYNC_STATUS, 1, &length, &status);
-
-            if (status == GL_SIGNALED) {
-                break;
-            }
-        }
-    }
-
-    signaled_ = ((error == GL_ALREADY_SIGNALED) || (error == GL_CONDITION_SATISFIED));
+    constexpr GLuint64 timeout_ns = 1'000'000'000;
+    GLenum result;
+    do {
+        result = glClientWaitSync(sync_, GL_SYNC_FLUSH_COMMANDS_BIT, timeout_ns);
+    } while (result == GL_TIMEOUT_EXPIRED);
 
     glDeleteSync(sync_);
     sync_ = nullptr;
 
-    return signaled_;
+    return (result == GL_ALREADY_SIGNALED) || (result == GL_CONDITION_SATISFIED);
 }
 
 } // namespace renderer::gl

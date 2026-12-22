@@ -869,6 +869,7 @@ static void server_listen(EmuEnvState &state) {
     }
 
     LOG_INFO("GDB Server Received Connection");
+    state.kernel.debugger.attached = true;
 
     // A reply goes out at once, without waiting for the ack of the '+' sent before it
     const int nodelay = 1;
@@ -880,6 +881,7 @@ static void server_listen(EmuEnvState &state) {
         status = server_next(state);
     } while (status >= 0 && !state.gdb.server_die);
 
+    state.kernel.debugger.attached = false;
     server_close(state);
 }
 

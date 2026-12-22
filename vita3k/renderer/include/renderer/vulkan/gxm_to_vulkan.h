@@ -43,6 +43,8 @@ namespace color {
 vk::Format translate_format(SceGxmColorBaseFormat base_format);
 vk::Format translate_surface_format(SceGxmColorBaseFormat base_format, bool support_native_rgba4, bool use_shader_interlock);
 vk::ComponentMapping translate_swizzle(SceGxmColorFormat format);
+// Moves the components of eA2B10G10R10UnormPack32 pixels to the place they have in a surface with this swizzle
+void repack_a2b10g10r10(uint32_t *pixels, uint32_t count, const vk::ComponentMapping &swizzle);
 } // namespace color
 
 namespace texture {
@@ -50,6 +52,8 @@ vk::Format translate_format(SceGxmTextureBaseFormat base_format);
 vk::ComponentMapping translate_swizzle(SceGxmTextureFormat format);
 vk::SamplerAddressMode translate_address_mode(SceGxmTextureAddrMode src);
 vk::Filter translate_filter(SceGxmTextureFilter src);
+// Upper bound of the size of what the texture cache uploads for one face, in the format of its image
+uint32_t get_staging_size(const SceGxmTexture &texture, vk::Format vk_format, uint32_t mip_count);
 } // namespace texture
 
 } // namespace renderer::vulkan

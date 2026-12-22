@@ -33,6 +33,9 @@
 #include <util/time.h>
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <thread>
@@ -101,8 +104,7 @@ KernelState::KernelState()
 
 bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cpu_opt, bool core_per_thread) {
     self_auth_info.reset();
-    // A new process registers its own libkernel addresses
-    libkernel_addresses = {};
+    vm_exceptions = VmExceptionsRef::make();
     timers.start();
     scheduler.start(core_per_thread);
     corenum_allocator.set_max_core_count(MAX_CORE_COUNT);
@@ -111,14 +113,41 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     this->call_import = call_import;
     this->cpu_opt = cpu_opt;
 
-    // Generate halt instruction (NOP + WFI)
-    halt_instruction = alloc(mem, 4, "halt_instruction");
-    if (!halt_instruction)
-        return false;
-    const auto halt_ptr = Ptr<uint16_t>(halt_instruction).get(mem);
-    halt_ptr[0] = arm::THUMB_NOP;
-    halt_ptr[1] = arm::THUMB_WFI;
+    return make_libkernel(mem);
+}
 
+// What the memory of the module that stands for libkernel holds
+struct LibkernelMemory {
+    // The halt instruction
+    std::array<uint16_t, 2> halt;
+    uint32_t pmuserenr;
+    uint64_t process_time_base;
+};
+
+bool KernelState::make_libkernel(MemState &mem) {
+    libkernel_memory = alloc(mem, sizeof(LibkernelMemory), "SceLibKernel");
+    if (!libkernel_memory)
+        return false;
+    const Ptr<LibkernelMemory> memory(libkernel_memory);
+    *memory.get(mem) = { .halt = { arm::THUMB_NOP, arm::THUMB_WFI }, .pmuserenr = 0, .process_time_base = process_start };
+    halt_instruction = libkernel_memory + offsetof(LibkernelMemory, halt);
+
+    // libkernel registers its addresses before the app runs, and a later registration changes none. A
+    // thread and a callback return to the halt instruction, and nothing here calls the others.
+    libkernel_addresses.fill(halt_instruction | arm::THUMB_BIT);
+    libkernel_addresses[LIBKERNEL_PROCESS_TIME_BASE] = libkernel_memory + offsetof(LibkernelMemory, process_time_base);
+    libkernel_addresses[LIBKERNEL_PMUSERENR] = libkernel_memory + offsetof(LibkernelMemory, pmuserenr);
+
+    const auto module = std::make_shared<KernelModule>();
+    libkernel_id = get_next_uid();
+    module->info.size = sizeof(module->info);
+    module->info.modid = libkernel_id;
+    strncpy(module->info.module_name, "SceLibKernel", sizeof(module->info.module_name) - 1);
+    strncpy(module->info.path, "os0:us/libkernel.suprx", sizeof(module->info.path) - 1);
+    module->info.segments[0] = { .size = sizeof(SceKernelSegmentInfo), .perms = MODULE_SEGMENT_PERM_TEXT, .vaddr = Ptr<const void>(libkernel_memory), .memsz = sizeof(LibkernelMemory), .filesz = sizeof(LibkernelMemory) };
+    module->set_state(ModuleState::resident);
+    const std::lock_guard<std::mutex> lock(mutex);
+    loaded_modules[libkernel_id] = module;
     return true;
 }
 
@@ -181,7 +210,7 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
     if (new_core_num < 0)
         LOG_ERROR("Out of core number to allocate, use 0");
     const int core_num = std::max(new_core_num, 0);
-    CPUStatePtr cpu = init_cpu(cpu_opt, id, static_cast<std::size_t>(core_num), mem);
+    CPUStatePtr cpu = init_cpu(cpu_opt, attr & SCE_KERNEL_THREAD_ATTR_VM, id, static_cast<std::size_t>(core_num), mem);
     if (!cpu) {
         if (new_core_num >= 0)
             corenum_allocator.free_corenum(new_core_num);
@@ -189,6 +218,7 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
     }
     // A guest function the kernel calls returns to the halt instruction, in Thumb mode
     cpu->return_pc = halt_instruction | arm::THUMB_BIT;
+    cpu->device_registers = &timer_registers;
     cpu->set_log_code(debugger.watch_code);
     cpu->set_log_mem(debugger.watch_memory);
     const ThreadStateRef thread = Ref<ThreadState>::make(id, *this, mem, std::move(cpu), name, std::move(entry), init_priority, affinity_mask, stack_size, attr);
@@ -351,8 +381,9 @@ void KernelState::deinit(MemState &mem) {
 
     codec_blocks.clear();
 
-    if (halt_instruction)
-        deallocate(mem, std::exchange(halt_instruction, 0));
+    halt_instruction = 0;
+    if (libkernel_memory)
+        deallocate(mem, std::exchange(libkernel_memory, 0));
 
     process_param = nullptr;
     objects.any_uid_kind = false;

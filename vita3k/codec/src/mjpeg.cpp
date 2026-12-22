@@ -21,6 +21,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavcodec/bsf.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 }
 
@@ -29,8 +30,17 @@ extern "C" {
 
 #include <cassert>
 
-void convert_yuv_to_rgb(const uint8_t *yuv, uint8_t *rgba, uint32_t frame_width, const DecoderColorSpace color_space, const bool is_bgra, MJpegPitch pitch[4]) {
-    AVPixelFormat format = AV_PIX_FMT_YUVJ444P;
+// Makes the YUV side of a conversion have the full range of a byte, as in a JPEG file, or the one of a video.
+// FFmpeg's YUVJ formats would do the same, with a warning for each picture.
+static void set_yuv_range(SwsContext *context, const bool full_range) {
+    const int *coefficients = sws_getCoefficients(SWS_CS_ITU601);
+    constexpr int ONE = 1 << 16;
+    const int error = sws_setColorspaceDetails(context, coefficients, full_range, coefficients, full_range, 0, ONE, ONE);
+    LOG_WARN_IF(error < 0, "Cannot set the color range: {}.", codec_error_name(error));
+}
+
+bool convert_yuv_to_rgb(const uint8_t *yuv, uint8_t *rgba, uint32_t frame_width, const DecoderColorSpace color_space, const bool is_bgra, const bool full_range, const MJpegPitch pitch[4]) {
+    AVPixelFormat format;
     int width = pitch[0].x, height = pitch[0].y;
 
     switch (color_space) {
@@ -45,11 +55,12 @@ void convert_yuv_to_rgb(const uint8_t *yuv, uint8_t *rgba, uint32_t frame_width,
         break;
     default:
         LOG_WARN("An attempt was made to use an unsupported color space.");
-        return;
+        return false;
     }
 
     SwsContext *context = sws_getContext(width, height, format, width, height, is_bgra ? AV_PIX_FMT_BGRA : AV_PIX_FMT_RGBA, SWS_FULL_CHR_H_INT | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
     assert(context);
+    set_yuv_range(context, full_range);
 
     const uint8_t *slices[] = {
         &yuv[0], // Y Slice
@@ -74,8 +85,10 @@ void convert_yuv_to_rgb(const uint8_t *yuv, uint8_t *rgba, uint32_t frame_width,
     int error = sws_scale(context, slices, strides, 0, height, dst_slices, dst_strides);
     assert(error == height);
     sws_freeContext(context);
+    return true;
 }
 
+// Gives the full range samples a JPEG file holds
 void convert_rgb_to_yuv(const uint8_t *rgba, uint8_t *yuv, uint32_t width, uint32_t height, const DecoderColorSpace color_space, bool is_bgra, int32_t in_pitch) {
     AVPixelFormat format = AV_PIX_FMT_NONE;
     const AVPixelFormat input_format = is_bgra ? AV_PIX_FMT_BGRA : AV_PIX_FMT_RGBA;
@@ -106,6 +119,7 @@ void convert_rgb_to_yuv(const uint8_t *rgba, uint8_t *yuv, uint32_t width, uint3
     SwsContext *context = sws_getContext(width, height, input_format, width, height, format,
         SWS_FULL_CHR_H_INT | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
     assert(context);
+    set_yuv_range(context, true);
 
     const uint8_t *slices[] = {
         rgba,
@@ -362,19 +376,23 @@ bool MjpegDecoderState::send(const uint8_t *data, uint32_t size) {
 }
 
 bool MjpegDecoderState::receive(uint8_t *data, DecoderSize *size) {
+    return receive(data, UINT32_MAX, size) == MjpegResult::Picture;
+}
+
+MjpegResult MjpegDecoderState::receive(uint8_t *data, uint32_t capacity, DecoderSize *size) {
     AVFrame *frame = av_frame_alloc();
     int error = avcodec_receive_frame(context, frame);
     if (error < 0) {
         LOG_WARN("Error receiving Mjpeg frame: {}.", codec_error_name(error));
         av_frame_free(&frame);
-        return false;
+        return MjpegResult::InvalidStream;
     }
 
     this->color_space_out = av_pixel_format_to_colorspace(static_cast<AVPixelFormat>(frame->format));
     if (this->color_space_out == COLORSPACE_UNKNOWN) {
         LOG_WARN("Mjpeg frame is in unimplemented format {}.", frame->format);
         av_frame_free(&frame);
-        return false;
+        return MjpegResult::Unsupported;
     }
 
     int original_width = frame->width;
@@ -382,7 +400,21 @@ bool MjpegDecoderState::receive(uint8_t *data, DecoderSize *size) {
 
     calculate_pitch_info(frame->width, frame->height, this->downscale_ratio, this->color_space_out, this->use_standard_decoder, this->pitch);
 
+    if (size) {
+        size->width = original_width;
+        size->height = original_height;
+    }
+
     if (data) {
+        uint64_t output_size = 0;
+        for (int i = 0; i < 3; i++)
+            output_size += static_cast<uint64_t>(this->pitch[i].x) * this->pitch[i].y;
+        if (output_size > capacity) {
+            LOG_WARN("Mjpeg frame of {}x{} takes {} bytes, more than the {} of the buffer.", original_width, original_height, output_size, capacity);
+            av_frame_free(&frame);
+            return MjpegResult::BufferTooSmall;
+        }
+
         MJpegPitch original_pitch[4];
         calculate_pitch_info(original_width, original_height, 1, this->color_space_out, this->use_standard_decoder, original_pitch);
 
@@ -409,31 +441,10 @@ bool MjpegDecoderState::receive(uint8_t *data, DecoderSize *size) {
             int src_height = frame->height;
 
             if (plane > 0) {
-                switch (color_space_out) {
-                case COLORSPACE_YUV444P:
-                    break;
-                case COLORSPACE_YUV440P:
-                    src_height /= 2;
-                    break;
-                case COLORSPACE_YUV441P:
-                    src_height /= 4;
-                    break;
-                case COLORSPACE_YUV422P:
-                    src_width /= 2;
-                    break;
-                case COLORSPACE_YUV420P:
-                    src_width /= 2;
-                    src_height /= 2;
-                    break;
-                case COLORSPACE_YUV411P:
-                    src_width /= 4;
-                    break;
-                case COLORSPACE_GRAYSCALE:
-                    break;
-                default:
-                    LOG_WARN("An attempt was made to use an unsupported color space.");
-                    return false;
-                }
+                // A picture of one pixel still has its chroma sample
+                const AVPixFmtDescriptor *format = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(frame->format));
+                src_width = AV_CEIL_RSHIFT(src_width, format->log2_chroma_w);
+                src_height = AV_CEIL_RSHIFT(src_height, format->log2_chroma_h);
             }
 
             for (int y = 0; y < src_height; y++) {
@@ -501,14 +512,9 @@ bool MjpegDecoderState::receive(uint8_t *data, DecoderSize *size) {
         }
     }
 
-    if (size) {
-        size->width = original_width;
-        size->height = original_height;
-    }
-
     av_frame_free(&frame);
 
-    return true;
+    return MjpegResult::Picture;
 }
 
 DecoderColorSpace MjpegDecoderState::get_color_space() {

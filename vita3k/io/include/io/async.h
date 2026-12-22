@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 // The queue of the async io requests. Each priority has its own host thread, started by its first
 // request, so a request never waits for one of a worse priority, and the requests of one priority
@@ -59,7 +60,8 @@ public:
 
     // Queues the request uid on descriptor fd, 0 for a request on no descriptor
     void submit(SceUID uid, SceUID fd, int priority, Work work, Finish finish);
-    // Queues the close of a descriptor behind the requests on it, also the ones of a worse priority
+    // Queues the close of a descriptor. It runs once the requests submitted before it on the
+    // descriptor ended, whatever their priority.
     void submit_close(SceUID uid, SceUID fd, int priority, Work work, Finish finish);
     // Takes a request that didn't start out of the queue
     Cancel cancel(SceUID uid);
@@ -73,6 +75,8 @@ public:
 
 private:
     enum class State {
+        // A close that waits for the requests before it on its descriptor
+        held,
         queued,
         running,
         finished,
@@ -97,14 +101,16 @@ private:
     void run(int priority);
     // These need the mutex held
     void add(const RequestPtr &request);
-    // Counts a request as ended for its descriptor
+    // Hands a request to the worker of its priority
+    void enqueue(const RequestPtr &request);
+    // Takes a request that ended off its descriptor, and queues a close that waited for it
     void leave_descriptor(const Request &request);
 
     std::mutex mutex;
     std::array<Level, IO_PRIORITY_MAX + 1> levels;
     std::map<SceUID, RequestPtr> requests;
-    // How many requests of each priority that didn't end the descriptors have
-    std::map<SceUID, std::array<int, IO_PRIORITY_MAX + 1>> descriptors;
+    // The requests that didn't end of each descriptor, in the order they were submitted
+    std::map<SceUID, std::vector<RequestPtr>> descriptors;
     std::condition_variable descriptor_left;
     bool stopping = false;
 };

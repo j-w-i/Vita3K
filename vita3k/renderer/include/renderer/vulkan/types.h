@@ -185,10 +185,8 @@ struct BufferTrapping {
 
 // Use vulkan queries to implement visibility buffer
 struct VisibilityBuffer {
-    Address address;
-    vk::Buffer gpu_buffer;
-    uint64_t buffer_offset;
-    uint32_t size;
+    Address address = 0;
+    uint32_t size = 0;
     std::map<uint32_t, uint64_t> result_scenes;
 };
 

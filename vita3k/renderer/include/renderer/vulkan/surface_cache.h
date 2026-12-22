@@ -74,6 +74,8 @@ struct CastedTexture {
     uint32_t cropped_width = 0;
     uint32_t cropped_height = 0;
     SceGxmColorBaseFormat format;
+    // what was requested, the view of the texture also depends on the swizzle of the surface
+    vk::ComponentMapping swizzle;
     uint32_t mip_levels = 1;
     vk::ImageView mip_view = nullptr;
     // the texture holds the surface content as of the last copy, except for the dirty rectangle (surface coordinates)
@@ -194,6 +196,13 @@ private:
 
     std::map<Address, DepthStencilSurfaceCacheInfo *> depth_address_lookup;
     std::map<Address, DepthStencilSurfaceCacheInfo *> stencil_address_lookup;
+
+    // Memory of an opened block shows at the address of its original too, and a surface is only known by the
+    // one it was rendered to. These give the address of the same memory that is in a cached surface, or the
+    // address itself when none is.
+    Address color_view(Address address) const;
+    Address depth_view(Address address) const;
+    Address stencil_view(Address address) const;
 
     // structure allowing to set the lru surface with a good complexity
     lru::Queue<ColorSurfaceCacheInfo> color_surface_queue;

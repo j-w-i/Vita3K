@@ -26,6 +26,7 @@
 #include <kernel/sync_primitives.h>
 #include <kernel/thread/scheduler.h>
 #include <kernel/types.h>
+#include <kernel/vm_exception.h>
 #include <mem/allocator.h>
 #include <mem/ptr.h>
 #include <mem/util.h>
@@ -195,6 +196,8 @@ struct KernelState {
     KernelObjects objects;
     // The objects the kernel made for itself, which no guest UID reaches
     KernelObjects kernel_objects;
+    // The faults of VM threads, a new one for each process
+    VmExceptionsRef vm_exceptions;
 
     ThreadStateRefs threads;
     // Which thread runs on which core
@@ -240,6 +243,12 @@ struct KernelState {
     Ptr<SceProcessParam> process_param;
     // Keeps the pages with no memory away from the app's code block. Only PCSG00307 has it.
     bool no_code_extras = false;
+    // The timer registers that libkernel reads the process time from
+    DeviceRegisters timer_registers;
+    // The module that stands for libkernel, whose functions are Vita3K's own. The app only sees it in the
+    // module list, and as the place a thread and a callback return to.
+    SceUID libkernel_id = 0;
+    Address libkernel_memory = 0;
     // The addresses libkernel registers, each one keeps the first address it gets
     std::array<Address, LIBKERNEL_ADDRESS_COUNT> libkernel_addresses{};
     Ptr<void> client_vtable = Ptr<void>(0);
@@ -315,6 +324,9 @@ struct KernelState {
     bool is_read_only_module_range(Address address, uint32_t size);
 
 private:
+    // Makes the module that stands for libkernel, and registers its addresses
+    bool make_libkernel(MemState &mem);
+
     // Deletes every thread, with mutex not held: a delete of a waiting thread may wait for the lock
     // of the object it waits on, whose holder may need mutex to go on
     void remove_threads();

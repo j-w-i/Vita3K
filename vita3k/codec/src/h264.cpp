@@ -149,16 +149,45 @@ int H264DecoderState::receive(const H264Output &output, H264Picture &picture) {
     return result;
 }
 
+static void copy_rgb(const AVFrame *frame, const H264Output &output, int width, int height) {
+    for (int row = 0; row < height; ++row) {
+        const auto *source = frame->data[0] + static_cast<ptrdiff_t>(row) * frame->linesize[0];
+        auto *dest = output.data + static_cast<ptrdiff_t>(row) * output.pitch * 4;
+        std::memcpy(dest, source, static_cast<size_t>(width) * 4);
+        if (output.alpha != 255) {
+            for (int x = 0; x < width; ++x)
+                dest[4 * x + 3] = output.alpha;
+        }
+    }
+}
+
+static void set_color_matrix(SwsContext *scaler, const AVFrame *frame, H264ColorMatrix matrix) {
+    bool bt709 = matrix == H264ColorMatrix::BT709 || matrix == H264ColorMatrix::BT709Full;
+    bool full_range = matrix == H264ColorMatrix::BT601Full || matrix == H264ColorMatrix::BT709Full;
+    if (matrix == H264ColorMatrix::Stream) {
+        bt709 = frame->colorspace == AVCOL_SPC_BT709;
+        full_range = frame->color_range == AVCOL_RANGE_JPEG || frame->format == AV_PIX_FMT_YUVJ420P;
+    }
+    constexpr int ONE = 1 << 16;
+    sws_setColorspaceDetails(scaler, sws_getCoefficients(bt709 ? SWS_CS_ITU709 : SWS_CS_ITU601), full_range,
+        sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, ONE, ONE);
+}
+
 int H264DecoderState::copy_picture(const H264Output &output, H264Picture &picture) {
     const int width = std::min(frame->width, output.width);
     const int height = std::min(frame->height, output.height);
     const auto format = static_cast<AVPixelFormat>(frame->format);
+    const bool rgb = output.format == H264PixelFormat::RGBA || output.format == H264PixelFormat::BGRA;
     const AVFrame *source = frame;
-    if (width != frame->width || height != frame->height || (format != AV_PIX_FMT_YUV420P && format != AV_PIX_FMT_YUVJ420P)) {
-        const auto dest_format = format == AV_PIX_FMT_YUVJ420P ? format : AV_PIX_FMT_YUV420P;
+    if (rgb || width != frame->width || height != frame->height || (format != AV_PIX_FMT_YUV420P && format != AV_PIX_FMT_YUVJ420P)) {
+        auto dest_format = format == AV_PIX_FMT_YUVJ420P ? format : AV_PIX_FMT_YUV420P;
+        if (rgb)
+            dest_format = output.format == H264PixelFormat::RGBA ? AV_PIX_FMT_RGBA : AV_PIX_FMT_BGRA;
         scaler = sws_getCachedContext(scaler, frame->width, frame->height, format, width, height, dest_format, SWS_BILINEAR, nullptr, nullptr, nullptr);
         if (!scaler)
             return AVERROR(ENOMEM);
+        if (rgb)
+            set_color_matrix(scaler, frame, output.matrix);
 
         // Scale into aligned host memory so SIMD stores cannot touch guest row padding.
         if (!scaled)
@@ -180,7 +209,10 @@ int H264DecoderState::copy_picture(const H264Output &output, H264Picture &pictur
         source = scaled;
     }
 
-    copy_yuv(source, output.data, width, height, output.pitch, output.planar);
+    if (rgb)
+        copy_rgb(source, output, width, height);
+    else
+        copy_yuv(source, output.data, width, height, output.pitch, output.format == H264PixelFormat::YUV420P);
     picture.width = frame->width;
     picture.height = frame->height;
     picture.crop_left = static_cast<uint32_t>(frame->crop_left);

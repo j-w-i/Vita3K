@@ -366,17 +366,6 @@ COMMAND_SET_STATE(stencil_func) {
     stencil_state_vals.compare_mask = helper.pop<std::uint8_t>();
     stencil_state_vals.write_mask = helper.pop<std::uint8_t>();
 
-    if (render_context->record.is_maskupdate) {
-        if (stencil_state_op.func == SCE_GXM_STENCIL_FUNC_NEVER) {
-            render_context->record.writing_mask = 0.0f;
-        } else if (stencil_state_op.func == SCE_GXM_STENCIL_FUNC_ALWAYS) {
-            render_context->record.writing_mask = 1.0f;
-        } else {
-            assert(false);
-        }
-        return;
-    }
-
     switch (renderer.current_backend) {
     case Backend::OpenGL:
         gl::sync_stencil_func(*static_cast<gl::GLContext *>(render_context), render_context->record, !is_front);
