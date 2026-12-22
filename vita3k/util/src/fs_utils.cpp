@@ -20,6 +20,10 @@
 
 #include <SDL3/SDL_iostream.h>
 
+#ifdef _WIN32
+#include <Windows.h>
+#endif
+
 #include <chrono>
 
 namespace fs_utils {
@@ -75,6 +79,22 @@ fs::path utf8_to_path(const std::string &str) {
     } else {
         return fs::path{ str };
     }
+}
+
+std::optional<fs::path> guest_to_path(const std::string &str) {
+#ifdef _WIN32
+    if (str.empty())
+        return fs::path{};
+    const int size = static_cast<int>(str.size());
+    const int wide_size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, str.data(), size, nullptr, 0);
+    if (wide_size <= 0)
+        return std::nullopt;
+    std::wstring wide(wide_size, L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, str.data(), size, wide.data(), wide_size);
+    return fs::path{ std::move(wide) };
+#else
+    return fs::path{ str };
+#endif
 }
 
 fs::path path_concat(const fs::path &path1, const fs::path &path2) {

@@ -21,6 +21,7 @@
 #include <mutex>
 #include <queue>
 #include <string>
+#include <vector>
 
 struct AVFrame;
 struct AVPacket;
@@ -84,12 +85,31 @@ struct DecoderState {
     virtual ~DecoderState();
 };
 
+enum class H264PixelFormat {
+    YUV420P,
+    NV12,
+    RGBA,
+    BGRA,
+};
+
+// The matrix a picture is made RGB with, and if its luma goes from 0 to 255 or from 16 to 235
+enum class H264ColorMatrix {
+    Stream, // What the stream tells, BT.601 if it tells nothing
+    BT601,
+    BT709,
+    BT601Full,
+    BT709Full,
+};
+
 struct H264Output {
     uint8_t *data;
     int width;
     int height;
-    int pitch;
-    bool planar;
+    int pitch; // In pixels
+    H264PixelFormat format;
+    // Only for RGB pictures
+    H264ColorMatrix matrix = H264ColorMatrix::Stream;
+    uint8_t alpha = 255;
 };
 
 struct H264Picture {
@@ -144,16 +164,23 @@ struct MJpegDecoderOptions {
     int downscale_ratio;
 };
 
+enum class MjpegResult { Picture,
+    InvalidStream,
+    Unsupported,
+    BufferTooSmall };
+
 struct MjpegDecoderState : public DecoderState {
     bool use_standard_decoder = false;
     int downscale_ratio = 1;
 
-    MJpegPitch pitch[4];
+    MJpegPitch pitch[4]{};
 
     DecoderColorSpace color_space_out;
 
     bool send(const uint8_t *data, uint32_t size) override;
     bool receive(uint8_t *data, DecoderSize *size) override;
+    // Writes nothing if the picture takes more than capacity bytes. Its size and pitch are given even then.
+    MjpegResult receive(uint8_t *data, uint32_t capacity, DecoderSize *size);
     void configure(void *options);
     void get_pitch_info(MJpegPitch pitch[4]);
     DecoderColorSpace get_color_space();
@@ -250,44 +277,121 @@ struct AacDecoderState : public DecoderState {
     ~AacDecoderState() override;
 };
 
+struct PlayerAudioFrame {
+    std::vector<int16_t> samples; // Interleaved
+    uint32_t channels = 0;
+    uint32_t sample_rate = 0;
+    uint32_t sample_count = 0; // For each channel
+    uint64_t timestamp = 0; // In milliseconds
+};
+
+struct PlayerVideoFrame {
+    std::vector<uint8_t> data; // NV12
+    DecoderSize size{};
+    uint64_t timestamp = 0; // In milliseconds
+};
+
+// Plays the audio and video of media files, one after the other. Nothing here locks: the audio and the
+// video come from one demuxer, so a caller that reads them on two threads needs a lock around each call.
 struct PlayerState {
-    std::string video_playing;
-    std::queue<std::string> videos_queue;
+    // The file goes back to its start when it ends and no other is queued
+    bool looping = false;
 
-    AVFormatContext *format{};
-    AVCodecContext *video_context{};
-    AVCodecContext *audio_context{};
-    int32_t video_stream_id = -1;
-    int32_t audio_stream_id = -1;
+    // Opens the file, or queues it behind the one that plays. False if it can't be played.
+    // A temporary file is deleted once the player is done with it, also when this fails.
+    bool queue(const std::string &path, bool temporary = false);
+    // Starts the file queue() opened. If that one was started before, the next queued file replaces it.
+    void start();
+    // Closes the file, the queued ones stay
+    void stop();
+    // Continues at the given time in milliseconds
+    bool seek(uint64_t time_ms);
 
-    std::queue<AVPacket *> audio_packets;
-    std::queue<AVPacket *> video_packets;
+    // The times are in microseconds, from any clock that only goes forward
+    void pause(uint64_t now);
+    void resume(uint64_t now);
+    bool is_paused() const { return paused; }
+    // If it is time for the next video frame. A true answer counts as that frame being shown.
+    bool video_frame_due(uint64_t now);
 
-    uint64_t time_of_last_frame = 0;
-    uint64_t framerate_microseconds = 0;
+    // Ends the file or goes on to the next once it is over, for an app that doesn't read frames until then
+    void update(uint64_t now);
+    // False from the end of the last file on
+    bool is_playing() const { return playing; }
+    bool has_audio() const { return audio.context; }
+    bool has_video() const { return video.context; }
+    // The time of the last frame given out, in milliseconds
+    uint64_t get_time_ms() const;
 
-    uint64_t last_timestamp = 0;
-    uint32_t last_channels = 0;
-    uint32_t last_sample_rate = 0;
-    uint32_t last_sample_count = 0;
+    // Give the next frame, false when the stream has none left. The file goes on until its other stream
+    // ends too. A stream the app hasn't read yet ends when its time is over.
+    bool receive_audio(PlayerAudioFrame &output, uint64_t now);
+    bool receive_video(PlayerVideoFrame &output, uint64_t now);
 
-    DecoderSize get_size();
-    uint64_t get_framerate_microseconds();
-    uint64_t get_duration_ms(int32_t stream_id);
-    uint64_t get_start_time_ms(int32_t stream_id);
+    // Describe the streams of the open file without taking a frame from them
+    PlayerAudioFrame get_audio_format();
+    DecoderSize get_size() const;
+    uint64_t get_framerate_microseconds() const;
+    uint64_t get_audio_duration_ms() const { return get_duration_ms(audio); }
+    uint64_t get_audio_start_time_ms() const { return get_start_time_ms(audio); }
+    uint64_t get_video_duration_ms() const { return get_duration_ms(video); }
+    uint64_t get_video_start_time_ms() const { return get_start_time_ms(video); }
 
-    void pop_video();
-    void free_video();
-    void switch_video(const std::string &path);
-
-    bool next_packet(int32_t stream_id);
-
-    std::vector<int16_t> receive_audio();
-    std::vector<uint8_t> receive_video();
-
-    void queue(const std::string &path);
-
+    PlayerState() = default;
+    PlayerState(const PlayerState &) = delete;
+    PlayerState &operator=(const PlayerState &) = delete;
     ~PlayerState();
+
+private:
+    struct File {
+        std::string path;
+        bool temporary;
+    };
+
+    struct Stream {
+        int32_t index = -1;
+        AVCodecContext *context{};
+        std::queue<AVPacket *> packets;
+        AVFrame *pending{}; // Decoded ahead of its time to describe the stream
+        uint64_t timestamp = 0; // Of the last frame given out
+        uint64_t next_timestamp = 0; // For a frame that has none
+        uint64_t skip_until = 0; // Frames that end by this time come before the one a seek is for
+        bool used = false; // The app took a frame since the file was opened
+        bool ended = false;
+    };
+
+    File file{};
+    std::queue<File> files_queue;
+    AVFormatContext *format{};
+    Stream audio;
+    Stream video;
+    bool playing = false;
+    bool started = false;
+    bool paused = false;
+    bool demuxer_ended = false;
+    bool decoded_frame = false; // Since the file was opened or last went back to its start
+    uint64_t paused_at = 0;
+    uint64_t last_frame_time = 0; // 0 when the next frame is due at once
+    uint64_t play_time = 0; // When the first frame since the file was opened or sought was read, 0 before that
+    uint64_t play_position = 0; // The position in the file at that time, in milliseconds
+
+    bool open(File new_file);
+    void open_stream(Stream &stream, int type);
+    void close();
+    void close_stream(Stream &stream);
+    void flush_stream(Stream &stream, uint64_t time_ms);
+    bool play_next();
+    bool restart();
+    bool is_over(uint64_t now) const;
+    void go_on();
+
+    uint64_t get_duration_ms(const Stream &stream) const;
+    uint64_t get_start_time_ms(const Stream &stream) const;
+    uint64_t get_unread_end_ms(const Stream &stream) const;
+
+    void read_packet(Stream &stream);
+    bool decode_frame(Stream &stream, AVFrame *frame);
+    bool next_frame(Stream &stream, AVFrame *frame, uint64_t now);
 };
 
 // Converts interleaved 16-bit samples to interleaved stereo float samples from -1 to 1. A mono source
@@ -297,8 +401,11 @@ void convert_s16_to_stereo_float(const uint8_t *source, uint32_t channels, uint3
 void interleave_planes(const uint8_t *const *planes, uint32_t channels, uint32_t frames, uint32_t sample_size, uint8_t *dest);
 
 void convert_rgb_to_yuv(const uint8_t *rgba, uint8_t *yuv, uint32_t width, uint32_t height, const DecoderColorSpace color_space, bool is_bgra, int32_t in_pitch);
-void convert_yuv_to_rgb(const uint8_t *yuv, uint8_t *rgba, uint32_t frame_width, const DecoderColorSpace color_space, bool is_bgra, MJpegPitch pitch[4]);
+// False if the color space can't be converted. full_range tells JPEG's luma of 0 to 255 from BT.601's of 16 to 235.
+bool convert_yuv_to_rgb(const uint8_t *yuv, uint8_t *rgba, uint32_t frame_width, const DecoderColorSpace color_space, bool is_bgra, bool full_range, const MJpegPitch pitch[4]);
 int convert_yuv_to_jpeg(const uint8_t *yuv, uint8_t *jpeg, uint32_t width, uint32_t height, uint32_t max_size, const DecoderColorSpace color_space, int32_t compress_ratio);
+// The samples of an audio frame of any format, interleaved. Float samples above full scale are clipped.
+std::vector<int16_t> convert_samples_to_s16(const AVFrame *frame);
 void copy_yuv_data_from_frame(AVFrame *frame, uint8_t *dest, const uint32_t width, const uint32_t height, bool is_p3);
 void calculate_pitch_info(uint32_t width, uint32_t height, int downscale_ratio, DecoderColorSpace color_space, bool use_standard_decoder, MJpegPitch output_pitch[4]);
 std::string codec_error_name(int error);

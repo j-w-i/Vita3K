@@ -33,7 +33,7 @@ EXPORT(int, sceAppUtilCacheMount) {
     // The Vita refuses the mount to an app that didn't ask for a cache, which can't be told from its param.sfo here
     const auto cache_path = "cache/" + emuenv.io.title_id;
     std::error_code ec;
-    fs::create_directories(emuenv.vita_fs_path / "ux0" / cache_path, ec);
+    emuenv.io.host_names.create_directories(emuenv.vita_fs_path / "ux0" / cache_path, ec);
     if (ec) {
         LOG_ERROR("Failed to create cache directory: {}", ec.message());
         return RET_ERROR(SCE_APPUTIL_ERROR_NOT_MOUNTED);

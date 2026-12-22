@@ -18,6 +18,7 @@
 #include "SceAppMgr.h"
 
 #include <io/device.h>
+#include <io/functions.h>
 #include <io/state.h>
 #include <kernel/state.h>
 #include <packages/sfo.h>
@@ -494,7 +495,8 @@ EXPORT(SceInt32, _sceAppMgrLoadExec, Ptr<const char> appPath, Ptr<const Ptr<cons
 
     // Load exec executable
     vfs::FileBuffer exec_buffer;
-    if (!vfs::read_app_file(exec_buffer, emuenv.vita_fs_path, emuenv.io.app_path, *exec_path))
+    // Names are found in any letter case, like when the new process loads the file
+    if (!fs_utils::read_data(expand_path(emuenv.io, ("app0:" + *exec_path).c_str(), emuenv.vita_fs_path), exec_buffer))
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
 
     constexpr size_t max_args_size = 1024;

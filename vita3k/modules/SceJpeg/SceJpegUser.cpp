@@ -173,6 +173,24 @@ static void configure_decoder(MJpegState *state, int decodeMode) {
     state->decoder->configure(&options);
 }
 
+// Decodes a picture, of which nothing is written if it doesn't fit in capacity bytes. Gives 0 or the error.
+// Neither this error for a small buffer nor the one for data that is no JPEG file is known from a console.
+static int decode_jpeg(MjpegDecoderState &decoder, const uint8_t *jpeg, uint32_t jpeg_size, uint8_t *data, uint32_t capacity, DecoderSize &size) {
+    if (!decoder.send(jpeg, jpeg_size))
+        return SCE_JPEG_ERROR_DECODE_ERROR;
+
+    switch (decoder.receive(data, capacity, &size)) {
+    case MjpegResult::Picture:
+        return 0;
+    case MjpegResult::Unsupported:
+        return SCE_JPEG_ERROR_UNSUPPORT_SAMPLING;
+    case MjpegResult::BufferTooSmall:
+        return SCE_JPEG_ERROR_INVALID_DATA_SIZE;
+    default:
+        return SCE_JPEG_ERROR_DECODE_ERROR;
+    }
+}
+
 EXPORT(int, sceJpegCreateSplitDecoder) {
     TRACY_FUNC(sceJpegCreateSplitDecoder);
     return UNIMPLEMENTED();
@@ -182,10 +200,8 @@ EXPORT(int, sceJpegCsc, uint8_t *pRGBA, const uint8_t *pYCbCr,
     uint32_t xysize, int iFrameWidth, int colorOption, int sampling) {
     TRACY_FUNC(sceJpegCsc);
 
-    if (colorOption & SCE_JPEG_COLORSPACE_BT601) {
-        STUBBED("Unhandled BT601 color conversion");
-        colorOption &= ~SCE_JPEG_COLORSPACE_BT601;
-    }
+    const bool full_range = !(colorOption & SCE_JPEG_COLORSPACE_BT601);
+    colorOption &= ~SCE_JPEG_COLORSPACE_BT601;
 
     if (colorOption != SCE_JPEG_PIXEL_RGBA8888)
         // sceJpegCsc only supports RGBA8888
@@ -204,7 +220,8 @@ EXPORT(int, sceJpegCsc, uint8_t *pRGBA, const uint8_t *pYCbCr,
     auto colorSpace = convert_color_space_jpeg_to_decoder(static_cast<SceJpegColorSpace>(SCE_JPEG_COLORSPACE_YUV | sampling));
 
     calculate_pitch_info(width, height, 0, colorSpace, false, yuv_pitch);
-    convert_yuv_to_rgb(pYCbCr, pRGBA, iFrameWidth, colorSpace, false, yuv_pitch);
+    if (!convert_yuv_to_rgb(pYCbCr, pRGBA, iFrameWidth, colorSpace, false, full_range, yuv_pitch))
+        return RET_ERROR(SCE_JPEG_ERROR_UNSUPPORT_SAMPLING);
 
     return 0;
 }
@@ -221,8 +238,9 @@ EXPORT(int, sceJpegDecodeMJpeg, const unsigned char *pJpeg, SceSize isize, uint8
     std::vector<uint8_t> temporary(osize);
     DecoderSize size = {};
 
-    state->decoder->send(pJpeg, isize);
-    state->decoder->receive(temporary.data(), &size);
+    const int error = decode_jpeg(*state->decoder, pJpeg, isize, temporary.data(), osize, size);
+    if (error != 0 && error != SCE_JPEG_ERROR_INVALID_DATA_SIZE)
+        return RET_ERROR(error);
 
     SceJpegPitch yuv_pitch[4];
     state->decoder->get_pitch_info(yuv_pitch);
@@ -230,8 +248,11 @@ EXPORT(int, sceJpegDecodeMJpeg, const unsigned char *pJpeg, SceSize isize, uint8
     if (is_unsupported_image_size(yuv_pitch[0].x, yuv_pitch[0].y)) {
         return RET_ERROR(SCE_JPEG_ERROR_UNSUPPORT_IMAGE_SIZE);
     }
+    if (error != 0 || static_cast<uint64_t>(yuv_pitch[0].x) * yuv_pitch[0].y * 4 > osize)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_DATA_SIZE);
 
-    convert_yuv_to_rgb(temporary.data(), pRGBA, yuv_pitch[0].x, state->decoder->get_color_space(), false, yuv_pitch);
+    if (!convert_yuv_to_rgb(temporary.data(), pRGBA, yuv_pitch[0].x, state->decoder->get_color_space(), false, true, yuv_pitch))
+        return RET_ERROR(SCE_JPEG_ERROR_UNSUPPORT_SAMPLING);
 
     // Top 16 bits = pitch_width, bottom 16 bits = pitch_height.
     return (yuv_pitch[0].x << 16u) | yuv_pitch[0].y;
@@ -247,8 +268,8 @@ EXPORT(int, sceJpegDecodeMJpegYCbCr, const uint8_t *pJpeg, SceSize isize,
 
     DecoderSize size = {};
 
-    state->decoder->send(pJpeg, isize);
-    state->decoder->receive(pYCbCr, &size);
+    if (const int error = decode_jpeg(*state->decoder, pJpeg, isize, pYCbCr, osize, size))
+        return RET_ERROR(error);
 
     SceJpegPitch yuv_pitch[4];
     state->decoder->get_pitch_info(yuv_pitch);
@@ -293,10 +314,10 @@ EXPORT(int, sceJpegGetOutputInfo, const uint8_t *pJpeg, SceSize isize,
 
     DecoderSize size = {};
 
-    state->decoder->send(pJpeg, isize);
-    state->decoder->receive(nullptr, &size);
-
     memset(output, 0, sizeof(SceJpegOutputInfo));
+    if (const int error = decode_jpeg(*state->decoder, pJpeg, isize, nullptr, 0, size))
+        return RET_ERROR(error);
+
     output->color_space = convert_color_space_decoder_to_jpeg(state->decoder->get_color_space());
 
     SceJpegDHTMode dhtMode = get_DHT_mode(decodeMode);
@@ -369,10 +390,8 @@ EXPORT(int, sceJpegMJpegCsc, uint8_t *pRGBA, const uint8_t *pYCbCr,
     uint32_t xysize, int iFrameWidth, int colorOption, int sampling) {
     TRACY_FUNC(sceJpegMJpegCsc, pRGBA, pYCbCr, xysize, iFrameWidth, colorOption, sampling);
 
-    if (colorOption & SCE_JPEG_COLORSPACE_BT601) {
-        STUBBED("Unhandled BT601 color conversion");
-        colorOption &= ~SCE_JPEG_COLORSPACE_BT601;
-    }
+    const bool full_range = !(colorOption & SCE_JPEG_COLORSPACE_BT601);
+    colorOption &= ~SCE_JPEG_COLORSPACE_BT601;
 
     if (colorOption != SCE_JPEG_PIXEL_RGBA8888 && colorOption != SCE_JPEG_PIXEL_BGRA8888)
         return RET_ERROR(SCE_JPEG_ERROR_INVALID_COLOR_FORMAT);
@@ -388,7 +407,8 @@ EXPORT(int, sceJpegMJpegCsc, uint8_t *pRGBA, const uint8_t *pYCbCr,
     auto colorSpace = convert_color_space_jpeg_to_decoder(static_cast<SceJpegColorSpace>(SCE_JPEG_COLORSPACE_YUV | sampling));
 
     calculate_pitch_info(width, height, 0, colorSpace, true, yuv_pitch);
-    convert_yuv_to_rgb(pYCbCr, pRGBA, iFrameWidth, colorSpace, colorOption == SCE_JPEG_PIXEL_BGRA8888, yuv_pitch);
+    if (!convert_yuv_to_rgb(pYCbCr, pRGBA, iFrameWidth, colorSpace, colorOption == SCE_JPEG_PIXEL_BGRA8888, full_range, yuv_pitch))
+        return RET_ERROR(SCE_JPEG_ERROR_UNSUPPORT_SAMPLING);
 
     return 0;
 }
