@@ -791,8 +791,10 @@ Callback::Notification ThreadState::callback_notifications(const Callback &cb) {
 
 SceUID ThreadState::add_callback(CallbackRef cb) {
     const std::lock_guard<std::mutex> lock(thread_mutex);
-    callbacks.push_back(*cb);
-    return kernel.objects.add(std::move(cb), kernel.get_next_uid());
+    const SceUID uid = kernel.objects.add(cb, kernel.get_next_uid(), ObjectOwner::app);
+    if (uid > 0)
+        callbacks.push_back(*cb);
+    return uid;
 }
 
 bool ThreadState::delete_callback(Callback &cb) {

@@ -173,7 +173,7 @@ ThreadStateRef KernelState::get_thread(SceUID thread_id) {
     return objects.find<ThreadState>(thread_id);
 }
 
-std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
+std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr, ObjectOwner owner) {
     const SceUID id = get_next_uid();
     const int new_core_num = corenum_allocator.new_corenum();
     if (new_core_num < 0)
@@ -196,10 +196,17 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
         return std::unexpected(error);
     }
 
+    // The memory is taken before the place in the object table
+    if (const SceInt32 error = objects.add(thread, thread->id, owner); error < 0) {
+        thread->remove();
+        if (new_core_num >= 0)
+            corenum_allocator.free_corenum(new_core_num);
+        return std::unexpected(error);
+    }
+
     {
         const std::lock_guard<std::mutex> lock(mutex);
         threads.emplace(thread->id, thread);
-        objects.add(thread, thread->id);
         // A new thread starts with the debugger's hold every thread has, and sees the pause too
         thread->set_suspended(threads_suspended);
         if (process_exiting)
@@ -262,8 +269,10 @@ void KernelState::process_exit() {
 
 SceUID KernelState::register_thread_event_handler(ThreadEventHandlerRef handler) {
     const std::lock_guard<std::mutex> lock(thread_event_handlers_mutex);
-    thread_event_handlers.push_back(*handler);
-    return objects.add(std::move(handler), get_next_uid());
+    const SceUID uid = objects.add(handler, get_next_uid(), ObjectOwner::app);
+    if (uid > 0)
+        thread_event_handlers.push_back(*handler);
+    return uid;
 }
 
 bool KernelState::unregister_thread_event_handler(ThreadEventHandler &handler) {

@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <kernel/object_limits.h>
 #include <kernel/object_memory.h>
 #include <kernel/types.h>
 #include <util/ref.h>
@@ -32,6 +33,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 // Thread manager object classes, with the values sceKernelGetThreadmgrUIDClass reports
@@ -88,8 +90,10 @@ public:
     UidClass get_uid_class() const { return get_class().uid_class; }
     // Whether open calls find the object by its name.
     virtual bool is_openable() const { return false; }
-    // The bytes of main memory the app pays for the object, besides the ones for its UIDs
+    // The bytes of main memory the app pays for an object of its own, besides the ones for its UIDs
     virtual SceSize memory_size() const { return 0; }
+    // The pages it takes from what a process may hold in message pipe buffers
+    virtual SceUInt32 pipe_pages() const { return 0; }
     // Run when a delete call by the thread deleter is about to take the creating UID, or a close
     // call by the thread closer an opened one, before on_delete() if that is the last UID. One that
     // returns false refuses the call, and the UID stays.
@@ -102,8 +106,14 @@ public:
     // The UID its create gave, which it keeps once that UID is deleted
     SceUID uid{};
     char name[SCE_UID_NAMELEN + 1] = {};
-    // The UIDs on the object, guarded by the lock of the table they are in
+    // The UIDs an open may make on the object, fixed before it is added to a table
+    SceUInt32 max_opens = ObjectLimits::MAX_OPENS;
+    // The UIDs on the object and those of them that opens made, guarded by the lock of the table they
+    // are in
     SceUInt32 handles = 0;
+    SceUInt32 opens = 0;
+    // Who the table charges for it, under the same lock
+    ObjectOwner owner = ObjectOwner::system;
 
 protected:
     explicit KernelObject(std::string_view name) {
@@ -170,16 +180,24 @@ constexpr SceUInt32 UID_ATTR_OPENED = 0x00080000;
 class KernelObjects {
 public:
     // Adds obj under uid and returns uid. An openable object with the name of an openable one that is
-    // here, or with a name that was kept, isn't added, and gets DUPLICATE_NAME.
-    SceUID add(Ref<KernelObject> obj, SceUID uid) {
+    // here, or with a name that was kept, isn't added, and gets DUPLICATE_NAME. Neither is one of the
+    // app past its limits, which gets the error of the limit. One that isn't added takes no memory.
+    SceUID add(Ref<KernelObject> obj, SceUID uid, ObjectOwner owner = ObjectOwner::system) {
         assert(uid > 0);
         const std::lock_guard<std::mutex> lock(mutex);
         if (obj->is_openable() && (find_openable_locked(obj->name) || std::ranges::contains(kept_names, std::string_view(obj->name))))
             return SCE_KERNEL_ERROR_DUPLICATE_NAME;
+        if (owner == ObjectOwner::app) {
+            if (const auto pool = pool_of(*obj)) {
+                if (const SceInt32 error = limits.take(*pool, obj->pipe_pages()))
+                    return error;
+            }
+            memory.take(obj->memory_size());
+            memory.take(ObjectMemory::UID_SIZE);
+        }
+        obj->owner = owner;
         obj->uid = uid;
         ++obj->handles;
-        memory.take(obj->memory_size());
-        memory.take(ObjectMemory::UID_SIZE);
         objects.emplace(uid, Entry{ std::move(obj) });
         return uid;
     }
@@ -209,13 +227,18 @@ public:
     }
 
     // Adds uid as a UID an open made on obj and returns it, or returns 0 if its name no longer finds
-    // obj, whose last UID went since the caller found it.
+    // obj, whose last UID went since the caller found it. An object that has as many as it may gives
+    // UID_MAX_OPEN.
     SceUID open(const Ref<KernelObject> &obj, SceUID uid) {
         assert(uid > 0);
         const std::lock_guard<std::mutex> lock(mutex);
         if (find_openable_locked(obj->name) != obj)
             return 0;
+        if (obj->opens >= obj->max_opens)
+            return SCE_KERNEL_ERROR_UID_MAX_OPEN;
+        ++obj->opens;
         ++obj->handles;
+        // Only the app opens, so it pays for the UID also on an object that isn't its own
         memory.take(ObjectMemory::UID_SIZE);
         objects.emplace(uid, Entry{ obj, UID_ATTR_OPENED });
         return uid;
@@ -273,6 +296,12 @@ public:
         kept_names.emplace_back(name);
     }
 
+    // Counts what the system modules hold when an app starts, before its first thread runs
+    void start_app() {
+        const std::lock_guard<std::mutex> lock(mutex);
+        limits.start_app();
+    }
+
     // Calls fn on every T, in UID order. The table isn't locked while fn runs, so fn can meet a T
     // deleted meanwhile, and fn locks the ones it reads.
     template <KernelObjectClass T>
@@ -288,9 +317,10 @@ public:
         objects.clear();
         kept_names.clear();
         memory.clear();
+        limits = {};
     }
 
-    // The bytes of main memory the objects and their UIDs take
+    // The bytes of main memory the app's objects and UIDs take
     SceSize memory_used() const { return memory.bytes(); }
 
     // Set for an app built for system software below 3.10, whose delete and close take any UID
@@ -307,6 +337,16 @@ private:
     };
     using Map = std::map<SceUID, Entry>;
 
+    // The pool an object of the app takes its place from. One that isn't the thread manager's, like a
+    // memory block, takes none.
+    static std::optional<ObjectPool> pool_of(const KernelObject &obj) {
+        if (obj.get_uid_class() == UidClass::none)
+            return std::nullopt;
+        if (obj.get_uid_class() == UidClass::thread)
+            return ObjectPool::thread;
+        return obj.is_openable() ? ObjectPool::openable : ObjectPool::plain;
+    }
+
     // Returns the openable object with this name, or null, with the mutex held.
     Ref<KernelObject> find_openable_locked(std::string_view name) const {
         for (const auto &[_, entry] : objects) {
@@ -316,16 +356,25 @@ private:
         return nullptr;
     }
 
-    // Takes the UID out of the table and returns whether it was the last one of its object, with the
-    // mutex held
+    // Takes the UID out of the table and returns whether it was the last one of its object, which then
+    // gives its place and its memory back. The mutex is held.
     bool end_uid_locked(Map::const_iterator it) {
         const Ref<KernelObject> object = it->second.object;
+        const bool opened = it->second.attr & UID_ATTR_OPENED;
+        const bool charged = object->owner == ObjectOwner::app;
         objects.erase(it);
-        memory.give_back(ObjectMemory::UID_SIZE);
-        const bool last = --object->handles == 0;
-        if (last)
+        if (opened)
+            --object->opens;
+        if (opened || charged)
+            memory.give_back(ObjectMemory::UID_SIZE);
+        if (--object->handles != 0)
+            return false;
+        if (charged) {
             memory.give_back(object->memory_size());
-        return last;
+            if (const auto pool = pool_of(*object))
+                limits.give_back(*pool, object->pipe_pages());
+        }
+        return true;
     }
 
     // Whether it is the UID its object is met at, so an object with many UIDs is met once. That is
@@ -397,4 +446,5 @@ private:
     // The names keep_name() was given
     std::vector<std::string> kept_names;
     ObjectMemory memory;
+    ObjectLimits limits;
 };

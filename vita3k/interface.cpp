@@ -842,7 +842,7 @@ ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id, const AppLaunchReq
     // A main thread without its own affinity runs on every user core and reports them all
     if (affinity == SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT)
         affinity = SCE_KERNEL_CPU_MASK_USER_ALL;
-    const auto main_thread = emuenv.kernel.create_thread(emuenv.mem, emuenv.io.title_id, entry_point, priority, affinity, stack_size, 0);
+    const auto main_thread = emuenv.kernel.create_thread(emuenv.mem, emuenv.io.title_id, entry_point, priority, affinity, stack_size, 0, ObjectOwner::app);
     if (!main_thread) {
         LOG_ERROR("Failed to init main thread.");
         return InitThreadFailed;
@@ -878,6 +878,9 @@ ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id, const AppLaunchReq
             return ModuleLoadFailed;
         }
     }
+
+    // The firmware modules that run as guest code have made their objects by now
+    emuenv.kernel.objects.start_app();
 
     SceKernelThreadOptParam param{ 0, 0 };
     std::vector<std::string> cfg_args;

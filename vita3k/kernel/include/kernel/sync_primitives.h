@@ -724,9 +724,11 @@ private:
     MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator);
 
 public:
-    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size
-    // word of the option, 0 without one.
-    static SceInt32 check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size);
+    SceUInt32 pipe_pages() const override { return capacity / GUEST_PAGE_SIZE; }
+
+    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt is all 0 without an
+    // option. open_limit gets the opens that the option allows, and isn't changed if it sets no limit.
+    static SceInt32 check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, const SceKernelCreateMsgPipeOpt &opt, SceUInt32 &open_limit);
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call
@@ -782,7 +784,7 @@ private:
 
     // Guarded by the lock. The ring of capacity bytes holds held bytes from read_pos, and a send
     // writes at write_pos.
-    SceSize capacity;
+    const SceSize capacity;
     std::unique_ptr<std::byte[]> buffer;
     SceSize write_pos = 0;
     SceSize read_pos = 0;

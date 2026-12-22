@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <limits>
 
 // Whether a waiter with request queues by priority on an object with attr. A message pipe orders
@@ -2208,16 +2209,32 @@ MsgPipe::MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID
     , capacity(align(buf_size, GUEST_PAGE_SIZE))
     , buffer(std::make_unique<std::byte[]>(capacity)) {}
 
-SceInt32 MsgPipe::check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size) {
+SceInt32 MsgPipe::check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, const SceKernelCreateMsgPipeOpt &opt, SceUInt32 &open_limit) {
     if (attr & ~(SCE_KERNEL_MSG_PIPE_ATTR_TH_MASK | SCE_KERNEL_ATTR_OPENABLE | SCE_KERNEL_EVENT_ATTR_AUTO_RESET | SCE_KERNEL_ATTR_NOTIFY_CB_WAKEUP_ONLY))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
-    if (opt_size > sizeof(SceKernelCreateMsgPipeOpt))
+    if (opt.size > sizeof(opt))
         return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     // A size that rounds to no page fails, also one that wraps past 4 GiB
-    if (static_cast<SceSize>(buf_size + GUEST_PAGE_SIZE - 1) / GUEST_PAGE_SIZE == 0)
+    const SceSize buf_pages = static_cast<SceSize>(buf_size + GUEST_PAGE_SIZE - 1) / GUEST_PAGE_SIZE;
+    if (buf_pages == 0)
         return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     if (type != SCE_KERNEL_MSG_PIPE_TYPE_USER_MAIN)
         return SCE_KERNEL_ERROR_ILLEGAL_TYPE;
+    // The fields past the option's size read as 0, and a flag that isn't known drops the whole option
+    SceKernelCreateMsgPipeOpt given{};
+    std::memcpy(&given, &opt, opt.size);
+    if ((given.attr & SCE_KERNEL_MSG_PIPE_OPT_ATTR_OPEN_LIMIT) && !(given.attr & ~SCE_KERNEL_MSG_PIPE_OPT_ATTR_MASK)) {
+        if (given.openLimit > SCE_KERNEL_MSG_PIPE_OPEN_LIMIT_MAX)
+            return SCE_KERNEL_ERROR_ILLEGAL_OPEN_LIMIT;
+        open_limit = given.openLimit;
+    }
+    // The size counts as signed against what a process may hold, so one of 2 GiB or more isn't refused
+    // for that and then finds no address space
+    if (buf_pages >= GiB(2) / GUEST_PAGE_SIZE)
+        return SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS;
+    // Before the buffer is made
+    if (buf_pages > ObjectLimits::MAX_PIPE_BYTES / GUEST_PAGE_SIZE)
+        return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     return SCE_KERNEL_OK;
 }
 

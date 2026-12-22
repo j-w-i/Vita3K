@@ -366,7 +366,7 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
 SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
     // Under the state's mutex, so a lookup sees the block with its UID or without it
     const std::lock_guard<std::mutex> guard(state.mutex);
-    const SceUID uid = kernel.objects.add(block, kernel.get_next_uid());
+    const SceUID uid = kernel.objects.add(block, kernel.get_next_uid(), ObjectOwner::app);
     return uid < 0 ? uid : 0;
 }
 
@@ -446,7 +446,7 @@ std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, MemState 
         else
             *place = client.get();
     }
-    return kernel.objects.add(client, kernel.get_next_uid());
+    return kernel.objects.add(client, kernel.get_next_uid(), ObjectOwner::app);
 }
 
 // Whether the block is the one listed at its base, with the state's mutex held. That is a block with a

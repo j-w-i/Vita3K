@@ -131,6 +131,12 @@
 
 #define SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE 0x00000100U
 
+// The attributes of a message pipe create's option. What the first one asks for isn't known.
+#define SCE_KERNEL_MSG_PIPE_OPT_ATTR_UNKNOWN 0x00000001U
+#define SCE_KERNEL_MSG_PIPE_OPT_ATTR_OPEN_LIMIT 0x00000100U
+#define SCE_KERNEL_MSG_PIPE_OPT_ATTR_MASK (SCE_KERNEL_MSG_PIPE_OPT_ATTR_UNKNOWN | SCE_KERNEL_MSG_PIPE_OPT_ATTR_OPEN_LIMIT)
+#define SCE_KERNEL_MSG_PIPE_OPEN_LIMIT_MAX 0x0000007FU
+
 #define SCE_KERNEL_LW_MUTEX_ATTR_TH_FIFO SCE_KERNEL_ATTR_TH_FIFO
 #define SCE_KERNEL_LW_MUTEX_ATTR_TH_PRIO SCE_KERNEL_ATTR_TH_PRIO
 
@@ -948,7 +954,7 @@ struct SceKernelCreateMsgPipeOpt {
     /** == 0x00000100U if msgpipe uses openLimit */
     uint32_t attr;
     uint32_t reserved[2];
-    uint32_t opneLimit;
+    uint32_t openLimit;
 };
 static_assert(sizeof(SceKernelCreateMsgPipeOpt) == 0x14, "Incorrect size");
 

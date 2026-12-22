@@ -71,7 +71,7 @@ callback_inner_nonobject_waits  pass
 callback_inner_same_object      pass
 callback_inner_same_pipe        pass
 callback_inner_wait             pass
-callback_limit                  fail     # no callback limit, Vita3K makes 4096 where the Vita stops at 2027 with an error
+callback_limit                  pass
 callback_names                  pass
 callback_nesting                pass
 callback_nesting_depth          pass
@@ -447,7 +447,7 @@ lw_mutex_count_check_order      pass
 lw_mutex_create_check_order     pass
 lw_mutex_delete_pool_reuse      fail     # a relock of a lightweight mutex deleted after the signal gives 0x80028181 at once, where a new mutex in the pool lets it end with 0
 lw_mutex_errors                 pass
-lw_mutex_object_limit           fail     # no object limit on lightweight mutexes, Vita3K makes 4096 where the Vita stops at 2028
+lw_mutex_object_limit           pass
 lw_mutex_queue_delete_words     pass
 lw_mutex_semantics              pass
 lw_mutex_user_paths             pass
@@ -523,7 +523,7 @@ memblock_kind_sizes             pass
 memblock_many                   pass
 memblock_native_layout          pass
 memblock_neighbors              pass
-memblock_object_limit           fail     # no object limit on semaphores, the Vita gives 0x8002450D at its limit
+memblock_object_limit           pass
 memblock_open                   pass
 memblock_open_after_gxm_map     pass
 memblock_open_count             pass
@@ -572,7 +572,7 @@ module_library_nolink           pass
 module_library_partial_start    fail     # Vita3K unlinks the app's stub when the library's module goes, the Vita leaves it pointing at the unloaded code
 module_library_partial_stop     pass
 module_list_truncation          pass
-module_start_no_thread          fail     # there is no thread limit per process, so the threads for module start and stop are always made
+module_start_no_thread          fail     # libfiber doesn't load without firmware, the module starts and stops with no thread left are right
 module_start_thread             pass
 module_start_threads            fail     # libfiber and libjson don't load without firmware
 module_start_vfp                pass
@@ -601,7 +601,7 @@ msgpipe_async_wakes_receiver    pass
 msgpipe_async_worker_count      fail     # a DONT_WAIT receive on an empty pipe fails instead of waiting, so no receiver waits on the pipe
 msgpipe_async_wrong_uid         fail     # a DONT_WAIT FULL send checks the UID before it returns
 msgpipe_auto_reset_data_exist   pass
-msgpipe_buffer_total            fail     # no cap on a process's total message pipe buffer bytes
+msgpipe_buffer_total            pass
 msgpipe_buffer_unmapped         pass
 msgpipe_callback_partial        pass
 msgpipe_callback_rejoin_order   pass
@@ -615,7 +615,7 @@ msgpipe_create_types            pass
 msgpipe_creator_waitable_status pass
 msgpipe_data_exist_while_receive_waits pass
 msgpipe_edges                   pass
-msgpipe_errors                  fail     # a create with a huge size gets a pipe, the Vita fails the buffer allocation with 0x80024804
+msgpipe_errors                  pass
 msgpipe_event_before_callbacks  pass
 msgpipe_event_waiter_ahead_of_partial pass
 msgpipe_event_waiter_ahead_of_partial_sender pass
@@ -626,7 +626,7 @@ msgpipe_mixed_sides_sender_order pass
 msgpipe_modes                   pass
 msgpipe_notify_walk_senders     pass
 msgpipe_open_close_bits         pass
-msgpipe_open_limit              fail     # the open limit option of sceKernelCreateMsgPipe is ignored, opens never stop and 0x80 isn't refused
+msgpipe_open_limit              pass
 msgpipe_order                   pass
 msgpipe_partial_head_order      pass
 msgpipe_partial_head_rejoin     pass
@@ -652,7 +652,7 @@ msgpipe_sender_jump_ahead       pass
 msgpipe_sender_mix              pass
 msgpipe_sender_requeue          pass
 msgpipe_sync_events             pass
-msgpipe_total_after_object_limit fail     # no plain object limit on kernel objects, semaphore and 1 MiB pipe creates never fail
+msgpipe_total_after_object_limit pass
 msgpipe_try_empty_vectors       pass
 msgpipe_try_receive_senders     pass
 msgpipe_vector_sum_over_size    fail     # DONT_WAIT calls return a refused piece's error at once instead of in the error event
@@ -720,17 +720,17 @@ nonblocking_wait_preempt        fail     # threads ignore their core and priorit
 nonobject_wait_priority_change  fail     # threads ignore their priority, so a woken thread below the main thread runs at once
 nonopenable_name_long_each_kind pass
 nonwaiting_calls_no_yield       fail     # a non-waiting mutex lock or unlock yields to the other thread, the Vita doesn't
-object_limit_source             fail     # no object limit, Vita3K makes 4096 semaphores where the Vita stops plain objects at 2028 and openable ones at 236
-object_limits                   fail     # no limit on the number of objects
+object_limit_source             pass
+object_limits                   pass
 open                            pass
 open_close_kinds                pass
 open_flag_checks                pass
-open_link_cap_per_object        fail     # there is no limit on the opens of one object
+open_link_cap_per_object        pass
 open_missing_name_flag_order    pass
 open_name_rules                 pass
-open_uid_limits                 fail     # no limit on opened UIDs
-openable_cap_held_by_opened_uid fail     # there is no limit on openable objects
-openable_cap_mixed_kinds        fail     # there is no limit on openable objects
+open_uid_limits                 pass
+openable_cap_held_by_opened_uid pass
+openable_cap_mixed_kinds        pass
 openable_name_limit_each_kind   pass
 opened_cancel_after_close       pass
 opened_cancel_msgpipe_timer     pass
@@ -743,7 +743,7 @@ opened_info_size_rules          pass
 opened_last_close_waiter        pass
 opened_outlives_delete          pass
 opened_simple_event_delete_bit_waiter pass
-opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
+opened_uid_limit_mixed_kinds    pass
 opened_uid_reports              pass
 opened_waiters                  pass
 out_past_block_end              pass
@@ -975,7 +975,7 @@ sysmodule                       fail     # system modules don't load without fir
 sysmodule_id_cut                pass
 sysmodule_ids                   pass
 sysmodule_lock_during_start     fail     # libfiber doesn't load without firmware
-sysmodule_partial               fail     # the location modules don't load without firmware, and there is no thread limit per process
+sysmodule_partial               fail     # the location modules don't load without firmware
 sysmodule_with_arg_flags_before_id pass
 sysmodule_with_arg_refused_result pass
 system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed
@@ -1056,10 +1056,10 @@ thread_info                     pass
 thread_info_fields              fail     # thread info's run time, the last CPU is 0 since threads ignore their core
 thread_info_sizes               pass
 thread_lifecycle                pass
-thread_limit_count              fail     # sceKernelCreateThread has no thread limit, creates never fail with 0x8002450D
-thread_limit_release            fail     # thread creates aren't refused at the Vita's limit, which gives 0x8002450D
-thread_limit_vs_stack_order     fail     # no limit on the number of threads
-thread_limits                   fail     # no limit on the number of threads
+thread_limit_count              pass
+thread_limit_release            pass
+thread_limit_vs_stack_order     pass
+thread_limits                   pass
 thread_names                    pass
 thread_nouse_vfp                pass
 thread_null_name                pass
