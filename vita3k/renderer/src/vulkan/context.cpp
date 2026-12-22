@@ -564,9 +564,21 @@ void VKContext::resolve_visibility_queries() {
         visibility_pipeline = result.value;
     }
 
-    std::map<std::pair<Address, uint32_t>, std::vector<const VisibilityQuery *>> groups;
+    struct QueryGroup {
+        vk::Buffer gpu_buffer;
+        vk::DeviceSize offset;
+        std::vector<const VisibilityQuery *> queries;
+    };
+    std::map<std::pair<Address, uint32_t>, QueryGroup> groups;
     for (const auto &query : visibility_queries)
-        groups[{ query.buffer->address, query.index }].push_back(&query);
+        groups[{ query.buffer->address, query.index }].queries.push_back(&query);
+    // The game can unmap this memory and map it again at any time, so look for its buffer only now
+    for (auto it = groups.begin(); it != groups.end();) {
+        auto &[key, group] = *it;
+        std::tie(group.gpu_buffer, group.offset) = state.get_matching_mapping(Ptr<void>(key.first));
+        group.offset += key.second * sizeof(uint32_t);
+        it = group.gpu_buffer ? std::next(it) : groups.erase(it);
+    }
 
     const vk::DeviceSize result_offset = visibility_queries.size() * 2 * sizeof(uint32_t);
     const vk::DeviceSize size = result_offset + groups.size() * 4 * sizeof(uint32_t);
@@ -591,14 +603,15 @@ void VKContext::resolve_visibility_queries() {
 
     uint32_t cursor = 0;
     vk::DeviceSize header_offset = result_offset;
-    for (const auto &[key, queries] : groups) {
+    for (const auto &[key, group] : groups) {
+        const auto &queries = group.queries;
         const std::array<uint32_t, 2> header{ cursor, static_cast<uint32_t>(queries.size()) };
         render_cmd.updateBuffer(scratch.buffer, header_offset, sizeof(header), header.data());
         auto &buffer = *queries.front()->buffer;
         const auto previous_scene = buffer.result_scenes.find(key.second);
         if (previous_scene != buffer.result_scenes.end() && previous_scene->second == gxm_scene_id) {
-            const vk::BufferCopy copy{ buffer.buffer_offset + key.second * sizeof(uint32_t), header_offset + 8, sizeof(uint32_t) };
-            render_cmd.copyBuffer(buffer.gpu_buffer, scratch.buffer, copy);
+            const vk::BufferCopy copy{ group.offset, header_offset + 8, sizeof(uint32_t) };
+            render_cmd.copyBuffer(group.gpu_buffer, scratch.buffer, copy);
         } else {
             const uint32_t zero = 0;
             render_cmd.updateBuffer(scratch.buffer, header_offset + 8, sizeof(zero), &zero);
@@ -623,11 +636,10 @@ void VKContext::resolve_visibility_queries() {
     const vk::MemoryBarrier output_barrier{ .srcAccessMask = vk::AccessFlagBits::eShaderWrite, .dstAccessMask = vk::AccessFlagBits::eTransferRead };
     render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer, {}, output_barrier, {}, {});
     vk::DeviceSize offset = result_offset + 3 * sizeof(uint32_t);
-    for (const auto &[key, queries] : groups) {
-        const auto &buffer = *queries.front()->buffer;
-        const vk::BufferCopy copy{ offset, buffer.buffer_offset + key.second * sizeof(uint32_t), sizeof(uint32_t) };
-        render_cmd.copyBuffer(scratch.buffer, buffer.gpu_buffer, copy);
-        visibility_sync_ranges.push_back({ buffer.address + key.second * uint32_t{ 4 }, sizeof(uint32_t) });
+    for (const auto &[key, group] : groups) {
+        const vk::BufferCopy copy{ offset, group.offset, sizeof(uint32_t) };
+        render_cmd.copyBuffer(scratch.buffer, group.gpu_buffer, copy);
+        visibility_sync_ranges.push_back({ key.first + key.second * uint32_t{ 4 }, sizeof(uint32_t) });
         offset += 4 * sizeof(uint32_t);
     }
     const vk::MemoryBarrier destination_barrier{ .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite };
