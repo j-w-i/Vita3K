@@ -40,6 +40,7 @@
 #define SCE_GXM_TILE_SIZEX (1U << SCE_GXM_TILE_SHIFTX)
 #define SCE_GXM_TILE_SIZEY (1U << SCE_GXM_TILE_SHIFTY)
 #define SCE_GXM_VISIBILITY_ALIGNMENT 16U
+#define SCE_GXM_DEPTHSTENCIL_SURFACE_ALIGNMENT 16U
 
 struct SceGxmProgramAttributeDescriptor;
 struct SceGxmProgramParameter;

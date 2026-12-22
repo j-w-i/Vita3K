@@ -2642,6 +2642,16 @@ EXPORT(int, sceGxmDepthStencilSurfaceInit, SceGxmDepthStencilSurface *surface, S
 
     return 0;
 }
+    // A format with a stencil buffer of its own needs one, a surface with neither buffer is made with
+    // sceGxmDepthStencilSurfaceInitDisabled
+    if (!stencilData && (!depthData || depthStencilFormat == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8 || depthStencilFormat == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M_S8)) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
+
+    if ((depthData.address() | stencilData.address()) & (SCE_GXM_DEPTHSTENCIL_SURFACE_ALIGNMENT - 1)) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    }
+
 
 EXPORT(int, sceGxmDepthStencilSurfaceInitDisabled, SceGxmDepthStencilSurface *surface) {
     TRACY_FUNC(sceGxmDepthStencilSurfaceInitDisabled, surface);
@@ -5097,7 +5107,8 @@ EXPORT(int, sceGxmSetVisibilityBuffer, SceGxmContext *immediateContext, Ptr<void
     if (immediateContext->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    if (bufferBase.address() & (SCE_GXM_VISIBILITY_ALIGNMENT - 1))
+    // A stride of 4 KiB and 4 bytes fails on the hardware, the exact alignment of it isn't known
+    if ((bufferBase.address() & (SCE_GXM_VISIBILITY_ALIGNMENT - 1)) || (stridePerCore & 7))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
 
     fill_back_visibility(*emuenv.renderer, emuenv.mem, immediateContext->state);
@@ -5107,7 +5118,7 @@ EXPORT(int, sceGxmSetVisibilityBuffer, SceGxmContext *immediateContext, Ptr<void
         renderer::set_visibility_buffer(*emuenv.renderer, immediateContext->renderer.get(), bufferBase.cast<uint32_t>(), stridePerCore);
     } else {
         STUBBED("Set all visible");
-        if (bufferBase)
+        if (bufferBase && is_valid_addr_len(emuenv.mem, bufferBase.address(), SCE_GXM_GPU_CORE_COUNT * stridePerCore))
             memset(bufferBase.get(emuenv.mem), 0xFF, SCE_GXM_GPU_CORE_COUNT * stridePerCore);
     }
 
@@ -5607,7 +5618,8 @@ EXPORT(int, sceGxmSyncObjectDestroy, Ptr<SceGxmSyncObject> syncObject) {
 
     {
         std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
-        emuenv.gxm.sync_objects.erase(syncObject.get(emuenv.mem));
+        if (!emuenv.gxm.sync_objects.erase(syncObject.get(emuenv.mem)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
     renderer::destroy(syncObject.get(emuenv.mem), *emuenv.renderer);
     deallocate(emuenv.mem, syncObject);
@@ -5682,12 +5694,21 @@ EXPORT(uint32_t, sceGxmTextureGetLodBias, const SceGxmTexture *texture) {
     }
 
     return texture->lod_bias;
+// The driver holds at least 16 but fewer than 64 sync objects. The exact number isn't known, so this
+// is the most it can be.
+static constexpr size_t MAX_SYNC_OBJECTS = 63;
+
 }
 
 EXPORT(uint32_t, sceGxmTextureGetLodMin, const SceGxmTexture *texture) {
     TRACY_FUNC(sceGxmTextureGetLodMin, texture);
     if (!texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    {
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
+        if (emuenv.gxm.sync_objects.size() >= MAX_SYNC_OBJECTS)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+    }
 
     if ((texture->type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
         return 0;
