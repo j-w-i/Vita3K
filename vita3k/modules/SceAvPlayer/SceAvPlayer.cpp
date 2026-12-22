@@ -18,6 +18,7 @@
 #include <module/module.h>
 
 #include <codec/state.h>
+#include <io/filesystem.h>
 #include <io/functions.h>
 #include <kernel/state.h>
 #include <renderer/functions.h>
@@ -26,9 +27,7 @@
 #include <util/log.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
-#include <random>
 
 /*
 typedef Ptr<void> (*SceAvPlayerAllocator)(uint32_t arguments, uint32_t alignment, uint32_t size);
@@ -218,8 +217,19 @@ static inline uint64_t current_time() {
         .count();
 }
 
+// The movies copied to the cache folder. A copy is as large as the movie, so the ones a killed Vita3K left
+// are deleted at the start of the next.
+static TemporaryFiles &movie_copies(const EmuEnvState &emuenv) {
+    static TemporaryFiles files(emuenv.cache_path, "temp_vita_media");
+    return files;
+}
+
 LIBRARY_INIT(SceAvPlayer) {
     emuenv.kernel.obj_store.create<AvPlayerState>();
+    movie_copies(emuenv);
+    // The one name older versions used for every copy
+    std::error_code error;
+    fs::remove(emuenv.cache_path / "temp_vita_media.mp4", error);
 }
 
 static PlayerPtr find_player(EmuEnvState &emuenv, SceUID player_handle) {
@@ -293,11 +303,9 @@ static void run_event_callback(EmuEnvState &emuenv, ThreadState &thread, const P
 static fs::path copy_source_to_cache(EmuEnvState &emuenv, ThreadState &thread, const SceAvPlayerFileManager &file_manager, Ptr<const char> path) {
     // Every source has its own file, as a player may still read the one before, or another Vita3K may
     // use the same folder
-    static std::atomic<uint32_t> source_count = 0;
-    static const uint32_t process_tag = std::random_device{}();
     std::error_code error;
     fs::create_directories(emuenv.cache_path, error);
-    const fs::path temp_file_path = emuenv.cache_path / fmt::format("temp_vita_media_{:08x}_{}.mp4", process_tag, source_count++);
+    const fs::path temp_file_path = movie_copies(emuenv).make_path(".mp4");
     std::ofstream temp_file(temp_file_path, std::ios::out | std::ios::binary);
     if (!temp_file) {
         LOG_ERROR("Cannot create {}", temp_file_path);

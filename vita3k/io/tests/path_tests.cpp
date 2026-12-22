@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <io/device.h>
+#include <io/filesystem.h>
 #include <io/functions.h>
 #include <io/host_names.h>
 #include <io/overlay.h>
@@ -224,6 +225,33 @@ TEST(HostNames, RemovesOneOfTwoLetterCases) {
         fs::remove(dir / "Name");
     }
     EXPECT_EQ(names.find(host.path, dir / "NAME"), dir / "name");
+}
+
+TEST(TemporaryFiles, DeletesTheOnesOfAKilledProcess) {
+    const HostDirectory host;
+    const auto count = [&] { return std::distance(fs::directory_iterator(host.path), fs::directory_iterator()); };
+    host.add_file("movie_00000001_0.mp4");
+    host.add_file("movie_00000001_1.mp4");
+    host.add_file("movies.txt");
+    {
+        TemporaryFiles files(host.path, "movie");
+        // The lock and the file with another name
+        EXPECT_EQ(count(), 2);
+        const fs::path first = files.make_path(".mp4");
+        const fs::path second = files.make_path(".mp4");
+        EXPECT_NE(first, second);
+        host.add_file(first.filename());
+        host.add_file(second.filename());
+
+        // The files stay while anyone may use them
+        const TemporaryFiles other(host.path, "movie");
+        EXPECT_TRUE(fs::exists(first));
+        EXPECT_TRUE(fs::exists(second));
+    }
+    EXPECT_EQ(count(), 4);
+    const TemporaryFiles next(host.path, "movie");
+    EXPECT_EQ(count(), 2);
+    EXPECT_TRUE(fs::exists(host.path / "movies.txt"));
 }
 
 static SceUID add_overlay(FiosOverlays &overlays, const SceFiosOverlayType type, const uint8_t order, const std::string_view dst, const std::string_view src) {

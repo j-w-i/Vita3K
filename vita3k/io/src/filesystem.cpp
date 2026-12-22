@@ -18,13 +18,17 @@
 #include <io/filesystem.h>
 #include <io/util.h>
 
+#include <util/log.h>
+
 #include <cerrno>
 #include <cstdio>
+#include <random>
 
 #ifdef _WIN32
 #include <Windows.h>
 #else
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -99,6 +103,67 @@ std::error_code rename_no_replace(const fs::path &from, const fs::path &to) {
     fs::rename(from, to, error);
     return error;
 #endif
+}
+
+// Each object holds a shared lock while its files may exist, and the host drops the lock when the process
+// ends in any way. So whoever gets the lock alone knows that nothing uses the files that are there.
+TemporaryFiles::TemporaryFiles(const fs::path &directory, const std::string &name)
+    : directory(directory)
+    , name(name)
+    , tag(std::random_device{}()) {
+    std::error_code error;
+    fs::create_directories(directory, error);
+    const fs::path lock_path = directory / (name + ".lock");
+#ifdef _WIN32
+    lock = CreateFileW(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (lock == INVALID_HANDLE_VALUE) {
+        LOG_WARN("Cannot open {}: {}", lock_path, std::system_category().message(static_cast<int>(GetLastError())));
+        return;
+    }
+    OVERLAPPED start{};
+    if (LockFileEx(lock, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &start)) {
+        delete_leftovers();
+        UnlockFileEx(lock, 0, 1, 0, &start);
+    }
+    LockFileEx(lock, 0, 0, 1, 0, &start);
+#else
+    lock = open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (lock < 0) {
+        LOG_WARN("Cannot open {}: {}", lock_path, std::generic_category().message(errno));
+        return;
+    }
+    if (flock(lock, LOCK_EX | LOCK_NB) == 0)
+        delete_leftovers();
+    // Waits only while another process deletes leftovers
+    while (flock(lock, LOCK_SH) != 0 && errno == EINTR) {
+    }
+#endif
+}
+
+TemporaryFiles::~TemporaryFiles() {
+#ifdef _WIN32
+    if (lock != INVALID_HANDLE_VALUE)
+        CloseHandle(lock);
+#else
+    if (lock >= 0)
+        close(lock);
+#endif
+}
+
+fs::path TemporaryFiles::make_path(const std::string &extension) {
+    return directory / fmt::format("{}_{:08x}_{}{}", name, tag, count++, extension);
+}
+
+void TemporaryFiles::delete_leftovers() const {
+    const std::string prefix = name + '_';
+    std::error_code error;
+    for (fs::directory_iterator entry(directory, error), end; !error && entry != end; entry.increment(error)) {
+        if (!fs_utils::path_to_utf8(entry->path().filename()).starts_with(prefix))
+            continue;
+        std::error_code remove_error;
+        fs::remove(entry->path(), remove_error);
+        LOG_WARN_IF(remove_error, "Cannot delete {}: {}", entry->path(), remove_error.message());
+    }
 }
 
 constexpr HostTime MICROSECONDS = 1000000;
