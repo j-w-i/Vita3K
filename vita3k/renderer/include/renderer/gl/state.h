@@ -90,9 +90,8 @@ struct GLState : public renderer::State {
     ShaderCache fragment_shader_cache;
     ShaderCache vertex_shader_cache;
     ProgramCache program_cache;
-    // per-pixel tests that may discard disable early depth, so shaders only get them once the game needs them
+    // a per-pixel test that may discard disables early depth, so shaders only get the mask test once the game needs it
     bool mask_used = false;
-    bool side_disable_used = false;
     void update_shader_version();
     // guest contexts share the host bindings: the one that last set them up, a switch invalidates what the new one cached
     GLContext *last_scene_context = nullptr;

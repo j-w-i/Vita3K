@@ -33,8 +33,6 @@ enum VertUniformFieldId : uint32_t {
 };
 
 struct RenderFragUniformBlock {
-    float back_disabled;
-    float front_disabled;
     float writing_mask;
     float use_raw_image;
     float res_multiplier;
@@ -44,8 +42,6 @@ struct RenderFragUniformBlock {
 };
 
 enum FragUniformFieldId : uint32_t {
-    FRAG_UNIFORM_back_disabled,
-    FRAG_UNIFORM_front_disabled,
     FRAG_UNIFORM_writing_mask,
     FRAG_UNIFORM_use_raw_image,
     FRAG_UNIFORM_res_multiplier,

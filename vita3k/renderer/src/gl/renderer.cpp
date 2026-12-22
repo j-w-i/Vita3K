@@ -386,7 +386,7 @@ bool GLState::init() {
 }
 
 void GLState::update_shader_version() {
-    shader_version = fmt::format("v{}{}{}", shader::CURRENT_VERSION, (features.use_mask_bit && !mask_used) ? "nm" : "", side_disable_used ? "" : "ns");
+    shader_version = fmt::format("v{}{}", shader::CURRENT_VERSION, (features.use_mask_bit && !mask_used) ? "nm" : "");
 }
 
 void GLState::late_init(const Config &cfg, const std::string_view game_id, MemState &mem) {

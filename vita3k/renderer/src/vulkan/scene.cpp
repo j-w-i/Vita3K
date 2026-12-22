@@ -525,7 +525,7 @@ static void framebuffer_fetch_barrier(VKContext &context) {
         vk::DependencyFlagBits::eByRegion, barrier, {}, {});
 }
 
-void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
+static void draw_visible_sides(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
     Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config, int32_t base_vertex) {
     const SceGxmFragmentProgram &gxm_fragment_program = *context.record.fragment_program.get(mem);
 
@@ -536,7 +536,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     const bool maskupdate = gxm_fragment_program.is_maskupdate;
     const SceGxmProgram &fragment_program_gxp = *gxm_fragment_program.program.get(mem);
     const bool uses_framebuffer_fetch = !maskupdate && fragment_program_gxp.is_frag_color_used()
-        && context.record.front_side_fragment_program_mode != SCE_GXM_FRAGMENT_PROGRAM_DISABLED && !fragment_program_gxp.has_no_effect();
+        && !is_fragment_program_disabled(context.record, type) && !fragment_program_gxp.has_no_effect();
     const bool masked_fetch = uses_framebuffer_fetch && context.state.features.should_use_shader_interlock()
         && context.state.features.use_mask_bit && context.render_target->mask_may_reject;
     const bool ordered_fetch = masked_fetch && !context.state.support_rasterized_order_access;
@@ -675,6 +675,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.vertex_uniform_storage_allocated = false;
         context.fragment_uniform_storage_allocated = false;
         return;
+    }
 
     if (config.log_active_shaders) {
         const std::string hash_text_f = hex_string(context.record.fragment_program.get(mem)->renderer_data->hash);
@@ -873,3 +874,23 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 }
 
 } // namespace renderer::vulkan
+void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
+    Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config, int32_t base_vertex) {
+    GxmRecordState &record = context.record;
+    if (!draws_sides_apart(record, type)) {
+        draw_visible_sides(context, type, format, indices, count, instance_count, mem, config, base_vertex);
+        return;
+    }
+
+    // The side without fragment program still writes the depth and stencil, draw it first
+    const bool front_disabled = record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
+    // SCE_GXM_CULL_CCW keeps the front faces, which are clockwise
+    for (const bool draw_front : { front_disabled, !front_disabled }) {
+        record.cull_mode = draw_front ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
+        context.refresh_pipeline = true;
+        draw_visible_sides(context, type, format, indices, count, instance_count, mem, config, base_vertex);
+    }
+    record.cull_mode = SCE_GXM_CULL_NONE;
+    context.refresh_pipeline = true;
+}
+
