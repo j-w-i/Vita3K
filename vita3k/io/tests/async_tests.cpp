@@ -16,12 +16,14 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <io/async.h>
+#include <io/io.h>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -109,6 +111,14 @@ TEST(AsyncQueue, CloseRunsBehindWorsePriorities) {
     EXPECT_TRUE(closed.get_future().get());
     queue.wait_for_descriptor(5);
     EXPECT_EQ(queue.cancel(3), AsyncQueue::Cancel::finished);
+}
+
+TEST(AsyncQueue, AnExceptionIsAnIoError) {
+    AsyncQueue queue;
+    std::promise<SceInt64> ended;
+    queue.submit(
+        1, 0, 2, []() -> SceInt64 { throw std::runtime_error("test"); }, [&ended](const SceInt64 result) { ended.set_value(result); });
+    EXPECT_EQ(static_cast<int>(ended.get_future().get()), SCE_ERROR_ERRNO_EIO);
 }
 
 TEST(AsyncQueue, StopDropsQueuedRequestsAndStartsAgain) {

@@ -17,9 +17,12 @@
 
 #include <io/async.h>
 
+#include <io/io.h>
+#include <util/log.h>
 #include <util/thread.h>
 
 #include <algorithm>
+#include <exception>
 #include <string>
 #include <utility>
 
@@ -68,7 +71,14 @@ void AsyncQueue::run(const int priority) {
         level.queue.pop_front();
         request->state = State::running;
         lock.unlock();
-        const SceInt64 result = request->work();
+        SceInt64 result;
+        try {
+            result = request->work();
+        } catch (const std::exception &error) {
+            // Nothing above would catch it
+            LOG_ERROR("Async io request {} failed: {}", log_hex(request->uid), error.what());
+            result = SCE_ERROR_ERRNO_EIO;
+        }
         lock.lock();
         request->state = State::finished;
         leave_descriptor(*request);

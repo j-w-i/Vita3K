@@ -92,6 +92,13 @@ std::string path_to_utf8(const fs::path &path);
 fs::path utf8_to_path(const std::string &str);
 
 /**
+ * \brief Convert the bytes of a guest path to a path.
+ * \param str path that may not be valid UTF-8
+ * \return path, or nothing if no path of the host can hold the bytes
+ */
+std::optional<fs::path> guest_to_path(const std::string &str);
+
+/**
  * \brief Concatenate two paths. Usable to add extension to path.
  * \param path1 First path
  * \param path2 Second path

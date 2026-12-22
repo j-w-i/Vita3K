@@ -291,9 +291,15 @@ std::string translate_path(const char *path, VitaIoDevice &device, const IOState
 }
 
 // The host path of a translated path. An entry is found whatever the letter case of its name, and the
-// names the host has no entry for stay as given.
-static fs::path find_host_path(IOState &io, const VitaIoDevice device, const std::string &translated_path, const fs::path &vita_fs_path) {
-    fs::path path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+// names the host has no entry for stay as given. Nothing when the host can't have such a name: the Vita
+// takes bytes that aren't valid UTF-8, and Windows doesn't.
+static std::optional<fs::path> find_host_path(IOState &io, const VitaIoDevice device, const std::string &translated_path, const fs::path &vita_fs_path) {
+    const auto guest_path = fs_utils::guest_to_path(translated_path);
+    if (!guest_path) {
+        LOG_ERROR("The host can't have the name of a path on {}", device::get_device_string(device, true));
+        return std::nullopt;
+    }
+    fs::path path = device::construct_emulated_path(device, *guest_path, vita_fs_path, io.redirect_stdio);
     // A redirected host0: is a directory of the host's user
     if (!io.case_isens_find_enabled || (io.redirect_stdio && device == VitaIoDevice::host0))
         return path;
@@ -303,7 +309,7 @@ static fs::path find_host_path(IOState &io, const VitaIoDevice device, const std
 fs::path expand_path(IOState &io, const char *path, const fs::path &vita_fs_path) {
     auto device = device::get_device(path);
     const auto translated_path = translate_path(path, device, io.device_paths);
-    return find_host_path(io, device, translated_path, vita_fs_path);
+    return find_host_path(io, device, translated_path, vita_fs_path).value_or(fs::path{});
 }
 
 static std::shared_ptr<FileStats> find_file(const IOState &io, const SceUID fd) {
@@ -797,7 +803,10 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
-    const auto system_path = find_host_path(io, device, translated_path, vita_fs_path);
+    const auto found_path = find_host_path(io, device, translated_path, vita_fs_path);
+    if (!found_path)
+        return IO_ERROR((flags & SCE_O_CREAT) ? SCE_ERROR_ERRNO_EIO : SCE_ERROR_ERRNO_ENOENT);
+    const fs::path &system_path = *found_path;
     if (goes_through_file(system_path))
         return IO_ERROR(SCE_ERROR_ERRNO_ENOTDIR);
     if (host_is_directory(system_path)) {
@@ -1362,7 +1371,10 @@ static int find_host_entry(IOState &io, const char *file, const fs::path &vita_f
     if (is_unmounted(io.device_paths, device))
         return SCE_ERROR_ERRNO_ENODEV;
     const auto translated_path = translate_path(file, device, io.device_paths);
-    file_path = find_host_path(io, device, translated_path, vita_fs_path);
+    const auto found_path = find_host_path(io, device, translated_path, vita_fs_path);
+    if (!found_path)
+        return SCE_ERROR_ERRNO_ENOENT;
+    file_path = *found_path;
     // A file used as a directory gives ENOTDIR
     if (!host_exists(file_path))
         return goes_through_file(file_path) ? SCE_ERROR_ERRNO_ENOTDIR : SCE_ERROR_ERRNO_ENOENT;
@@ -1519,9 +1531,10 @@ int change_stat(IOState &io, const char *path, const SceIoStat *stat, const int 
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));
     const auto translated_path = translate_path(path, device, io.device_paths);
-    const auto host_path = find_host_path(io, device, translated_path, vita_fs_path);
-    if (!host_exists(host_path))
+    const auto found_path = find_host_path(io, device, translated_path, vita_fs_path);
+    if (!found_path || !host_exists(*found_path))
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+    const fs::path &host_path = *found_path;
 
     if (is_read_only_mount(device::get_device(resolved_guest_path(path))) || (io.game_level && is_read_only_root(path)))
         return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
@@ -1778,7 +1791,10 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
-    const auto emulated_path = find_host_path(io, device, translated_path, vita_fs_path);
+    const auto found_path = find_host_path(io, device, translated_path, vita_fs_path);
+    if (!found_path)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+    const fs::path &emulated_path = *found_path;
     // The parent is checked before the name is looked up
     if (const int error = check_parent_access(io, file, emulated_path); error != 0)
         return IO_ERROR(error);
@@ -1851,7 +1867,10 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
     }
 
     // Each parent is checked before the name in it is looked up
-    const auto emulated_old_path = find_host_path(io, old_device, translated_old_path, vita_fs_path);
+    const auto found_old_path = find_host_path(io, old_device, translated_old_path, vita_fs_path);
+    if (!found_old_path)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+    const fs::path &emulated_old_path = *found_old_path;
     if (const int error = check_parent_access(io, old_name, emulated_old_path); error != 0)
         return IO_ERROR(error);
     if (!host_exists(emulated_old_path)) {
@@ -1859,7 +1878,10 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
-    const auto emulated_new_path = find_host_path(io, new_device, translated_new_path, vita_fs_path);
+    const auto found_new_path = find_host_path(io, new_device, translated_new_path, vita_fs_path);
+    if (!found_new_path)
+        return IO_ERROR(SCE_ERROR_ERRNO_EIO);
+    const fs::path &emulated_new_path = *found_new_path;
     if (const int error = check_parent_access(io, new_name, emulated_new_path); error != 0)
         return IO_ERROR(error);
     // A rename never replaces an entry, the source itself included
@@ -1908,7 +1930,10 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
         return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     const auto translated_path = translate_path(path, device, io.device_paths);
 
-    const auto entry_path = find_host_path(io, device, translated_path, vita_fs_path);
+    const auto found_path = find_host_path(io, device, translated_path, vita_fs_path);
+    if (!found_path)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+    const fs::path &entry_path = *found_path;
     if (!host_exists(entry_path)) {
         LOG_ERROR("Directory does not exist at {} (target path: {})", entry_path, path);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
@@ -2008,7 +2033,10 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
-    const auto emulated_path = find_host_path(io, device, translated_path, vita_fs_path);
+    const auto found_path = find_host_path(io, device, translated_path, vita_fs_path);
+    if (!found_path)
+        return IO_ERROR(SCE_ERROR_ERRNO_EIO);
+    const fs::path &emulated_path = *found_path;
     if (recursive) {
         // The directories are made only on a mount that can be written
         if (is_read_only_mount(device::get_device(resolved_guest_path(dir))))
@@ -2091,7 +2119,10 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
 
     LOG_TRACE_IF(log_file_op, "{}: Removing dir {} ({})", export_name, dir, device::construct_normalized_path(device, translated_path));
 
-    const auto emulated_path = find_host_path(io, device, translated_path, vita_fs_path);
+    const auto found_path = find_host_path(io, device, translated_path, vita_fs_path);
+    if (!found_path)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+    const fs::path &emulated_path = *found_path;
 
     // The save data remove calls pass a file or a directory, and remove it with what it holds
     if (recursive) {
