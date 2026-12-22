@@ -2318,12 +2318,12 @@ SceInt32 MsgPipe::transfer_result(std::unique_lock<std::mutex> &guard, SceInt32 
     return result;
 }
 
-SceInt32 MsgPipe::check_pieces(const MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, SceSize &counted) const {
+SceInt32 MsgPipe::check_pieces(const MemState &mem, const MsgPipePieces &pieces, SceSize &counted) const {
     // The pieces are read one at a time, and their buffers are only reached when the bytes move
     counted = 0;
-    for (SceUInt32 i = 0; i < count; i++) {
+    for (SceUInt32 i = 0; i < pieces.size(); i++) {
         MsgPipeVector piece;
-        if (!copy_from_guest(mem, &piece, (vectors + i).address(), sizeof(piece)))
+        if (!pieces.read(mem, i, piece))
             return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
         // Even an empty piece needs a buffer
         if (!piece.base)
@@ -2336,17 +2336,23 @@ SceInt32 MsgPipe::check_pieces(const MemState &mem, Ptr<const MsgPipeVector> vec
     return SCE_KERNEL_OK;
 }
 
-MsgPipeTransfer::MsgPipeTransfer(MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceSize total, bool full)
+bool MsgPipePieces::read(const MemState &mem, SceUInt32 i, MsgPipeVector &piece) const {
+    if (!copy)
+        return copy_from_guest(mem, &piece, (list + i).address(), sizeof(piece));
+    piece = copy[i];
+    return true;
+}
+
+MsgPipeTransfer::MsgPipeTransfer(MemState &mem, const MsgPipePieces &pieces, Ptr<SceSize> size, SceSize total, bool full)
     : mem(&mem)
-    , vectors(vectors)
-    , count(count)
+    , pieces(pieces)
     , size(size)
     , total(total)
     , left(total)
     , full(full) {}
 
-MsgPipeReceiver::MsgPipeReceiver(MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceSize total, bool full, bool peek)
-    : MsgPipeTransfer(mem, vectors, count, size, total, full)
+MsgPipeReceiver::MsgPipeReceiver(MemState &mem, const MsgPipePieces &pieces, Ptr<SceSize> size, SceSize total, bool full, bool peek)
+    : MsgPipeTransfer(mem, pieces, size, total, full)
     , peek(peek) {}
 
 bool MsgPipeTransfer::done() const {
@@ -2359,7 +2365,7 @@ bool MsgPipeTransfer::keeps_place() const {
 
 bool MsgPipeTransfer::seek() {
     while (offset == current.size) {
-        if (next == count || !copy_from_guest(*mem, &current, (vectors + next).address(), sizeof(current)))
+        if (next == pieces.size() || !pieces.read(*mem, next, current))
             return false;
         ++next;
         offset = 0;
@@ -2560,11 +2566,6 @@ bool MsgPipe::goes_first(const WaitRequest &request, int priority) {
     return by_priority(attr, request) && head->wait_node.priority > priority && !head_partial;
 }
 
-// Whether the whole list of pieces can be read. A list longer than the address space can't.
-static bool list_readable(const MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count) {
-    return count <= std::numeric_limits<SceUInt32>::max() / sizeof(MsgPipeVector) && is_valid_addr_len(mem, vectors.address(), count * sizeof(MsgPipeVector));
-}
-
 // The timeout word at address, which the app can read, for the end of the wait to put the time left in.
 // The time left goes to unwritten, which has the same timeout, when the app may not write there. Null
 // when there is no timeout.
@@ -2577,17 +2578,7 @@ static SceUInt32 *timeout_word(const MemState &mem, Ptr<SceUInt32> address, SceU
     return &unwritten;
 }
 
-SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks) {
-    // DONT_WAIT reads the whole list first and fails at once if it can't, then ends like a try that
-    // writes no size, and a wait with callbacks runs them after it
-    if (wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) {
-        if (!list_readable(thread.mem, vectors, count))
-            return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
-        const SceInt32 result = try_receive(thread, wait_mode, vectors, count, Ptr<SceSize>());
-        if (callbacks)
-            thread.process_callbacks();
-        return result;
-    }
+SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
@@ -2596,9 +2587,9 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const Ms
     if (timeout && !is_valid_addr_len(thread.mem, timeout.address(), sizeof(SceUInt32)))
         return finish_wait(guard, thread, callbacks, transfer_result(guard, SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, 0, false));
     SceSize counted;
-    if (const SceInt32 refused = check_pieces(thread.mem, vectors, count, counted))
+    if (const SceInt32 refused = check_pieces(thread.mem, pieces, counted))
         return finish_wait(guard, thread, callbacks, transfer_result(guard, refused, counted, false));
-    MsgPipeReceiver receiver(thread.mem, vectors, count, size, counted, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
+    MsgPipeReceiver receiver(thread.mem, pieces, size, counted, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
     if (receiver.total == 0)
         return finish_wait(guard, thread, callbacks, transfer_result(guard, receiver.report() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, receiver, false));
 
@@ -2630,17 +2621,7 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const Ms
     }
 }
 
-SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks) {
-    // DONT_WAIT reads the whole list first and fails at once if it can't, then ends like a try that
-    // writes no size, and a wait with callbacks runs them after it
-    if (wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) {
-        if (!list_readable(thread.mem, vectors, count))
-            return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
-        const SceInt32 result = try_send(thread, wait_mode, vectors, count, Ptr<SceSize>());
-        if (callbacks)
-            thread.process_callbacks();
-        return result;
-    }
+SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
@@ -2649,9 +2630,9 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPi
     if (timeout && !is_valid_addr_len(thread.mem, timeout.address(), sizeof(SceUInt32)))
         return finish_wait(guard, thread, callbacks, transfer_result(guard, SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, 0, true));
     SceSize counted;
-    if (const SceInt32 refused = check_pieces(thread.mem, vectors, count, counted))
+    if (const SceInt32 refused = check_pieces(thread.mem, pieces, counted))
         return finish_wait(guard, thread, callbacks, transfer_result(guard, refused, counted, true));
-    MsgPipeSender sender(thread.mem, vectors, count, size, counted, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
+    MsgPipeSender sender(thread.mem, pieces, size, counted, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
     if (sender.total == 0)
         return finish_wait(guard, thread, callbacks, transfer_result(guard, sender.report() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, sender, true));
 
@@ -2680,15 +2661,15 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPi
     }
 }
 
-SceInt32 MsgPipe::try_receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size) {
+SceInt32 MsgPipe::try_receive(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
     // A refusal counts the bytes before it as moved
     SceSize counted;
-    if (const SceInt32 refused = check_pieces(thread.mem, vectors, count, counted))
+    if (const SceInt32 refused = check_pieces(thread.mem, pieces, counted))
         return transfer_result(guard, refused, counted, false);
-    MsgPipeReceiver receiver(thread.mem, vectors, count, size, counted, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
+    MsgPipeReceiver receiver(thread.mem, pieces, size, counted, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
     // Behind the receivers already waiting, or short of bytes for all of a FULL receive, it fails
     // without writing a size
     if (!goes_first({ .receiver = &receiver }, thread.get_priority()) || (receiver.full && receiver.total > available()))
@@ -2700,15 +2681,15 @@ SceInt32 MsgPipe::try_receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<cons
     return transfer_result(guard, receiver.done() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_MSG_PIPE_EMPTY, receiver, false);
 }
 
-SceInt32 MsgPipe::try_send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size) {
+SceInt32 MsgPipe::try_send(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
     // A refusal counts the bytes before it as moved
     SceSize counted;
-    if (const SceInt32 refused = check_pieces(thread.mem, vectors, count, counted))
+    if (const SceInt32 refused = check_pieces(thread.mem, pieces, counted))
         return transfer_result(guard, refused, counted, true);
-    MsgPipeSender sender(thread.mem, vectors, count, size, counted, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
+    MsgPipeSender sender(thread.mem, pieces, size, counted, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
     // Behind the senders already waiting, or short of room for all of a FULL send, it fails without
     // writing a size
     if (!goes_first({ .sender = &sender }, thread.get_priority()) || (sender.full && sender.total > capacity - held))

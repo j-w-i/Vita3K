@@ -157,6 +157,10 @@ public:
     // Runs the thread on its host thread: parks it dormant between starts, runs its guest code and
     // ends it, until it's deleted
     void run_loop();
+    // Runs the host entry of a worker of the kernel on its host thread, until remove() ends its waits
+    // with THREAD_STOPPED. A worker has no memory of the app, is in no table, and runs no thread event
+    // handlers, so it is never started like a thread.
+    void run_kernel_worker();
     // Calls a guest function on the thread's CPU from inside a kernel call, usually one the thread
     // itself made, like a function pointer call from library code. The registers are then the ones
     // the function leaves. Returns its r0, or nothing if the thread's or the app's end cut it short.

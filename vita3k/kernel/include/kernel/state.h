@@ -21,6 +21,7 @@
 #include <kernel/callback.h>
 #include <kernel/debugger.h>
 #include <kernel/memory.h>
+#include <kernel/msgpipe_requests.h>
 #include <kernel/object_store.h>
 #include <kernel/sync_primitives.h>
 #include <kernel/types.h>
@@ -322,4 +323,6 @@ private:
 public:
     // Declared last so the service stops before the tables are destroyed.
     TimerService timers;
+    // The message pipe calls that don't wait. After the timers, since its workers' waits use them.
+    MsgPipeRequests msg_pipe_requests;
 };

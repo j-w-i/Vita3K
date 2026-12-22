@@ -672,13 +672,32 @@ struct MsgPipeVector {
     SceSize size;
 };
 
+// The list of the pieces of a message pipe call, borrowed: the app's own, which is read one piece at
+// a time as the bytes move, or the copy that a call which doesn't wait made of it
+class MsgPipePieces {
+public:
+    MsgPipePieces(Ptr<const MsgPipeVector> list, SceUInt32 count)
+        : list(list)
+        , count(count) {}
+    MsgPipePieces(std::span<const MsgPipeVector> copy)
+        : copy(copy.data())
+        , count(static_cast<SceUInt32>(copy.size())) {}
+
+    SceUInt32 size() const { return count; }
+    // Reads the piece at index i, false when the app's list can't be read there
+    [[nodiscard]] bool read(const MemState &mem, SceUInt32 i, MsgPipeVector &piece) const;
+
+private:
+    Ptr<const MsgPipeVector> list;
+    const MsgPipeVector *copy = nullptr;
+    SceUInt32 count;
+};
+
 // How far a message pipe send or receive got, kept in the caller's frame so that whoever moves
 // bytes carries it on
 struct MsgPipeTransfer {
     MemState *mem;
-    // The guest list of pieces, read one piece at a time as the bytes move
-    Ptr<const MsgPipeVector> vectors;
-    SceUInt32 count;
+    MsgPipePieces pieces;
     // Where the caller gets the size moved, or null
     Ptr<SceSize> size;
     SceSize total;
@@ -689,7 +708,7 @@ struct MsgPipeTransfer {
     SceSize offset = 0;
     SceUInt32 next = 0;
 
-    MsgPipeTransfer(MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceSize total, bool full);
+    MsgPipeTransfer(MemState &mem, const MsgPipePieces &pieces, Ptr<SceSize> size, SceSize total, bool full);
     // Returns whether it moved what its mode asks for
     bool done() const;
     // Returns whether it moved part of its bytes, which keeps it at the head of its queue
@@ -711,7 +730,7 @@ struct MsgPipeReceiver : MsgPipeTransfer {
     // A DONT_REMOVE receive, which copies bytes without taking them
     bool peek;
 
-    MsgPipeReceiver(MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceSize total, bool full, bool peek);
+    MsgPipeReceiver(MemState &mem, const MsgPipePieces &pieces, Ptr<SceSize> size, SceSize total, bool full, bool peek);
 };
 
 class MsgPipe final : public WithClass<MsgPipe, Event> {
@@ -731,14 +750,14 @@ public:
     static SceInt32 check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, const SceKernelCreateMsgPipeOpt &opt, SceUInt32 &open_limit);
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
-    // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call
-    // ends at once like a try and writes no size. The app's timeout word, which may be null, is
-    // read and written in place during the wait.
-    SceInt32 receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
-    SceInt32 send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
+    // ASAP call any. The size moved so far is kept in size, which may be null. The app's timeout word,
+    // which may be null, is read and written in place during the wait. A DONT_WAIT call goes through
+    // MsgPipeRequests, whose workers make these calls.
+    SceInt32 receive(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
+    SceInt32 send(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
     // Both move what they can at once, without waiting
-    SceInt32 try_receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
-    SceInt32 try_send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
+    SceInt32 try_receive(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size);
+    SceInt32 try_send(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size);
     SceInt32 cancel(SceUInt32 *num_send_wait_threads, SceUInt32 *num_receive_wait_threads);
     // Fills info with what the message pipe's info reports, or returns UNKNOWN_MSG_PIPE_ID if it was
     // deleted.
@@ -747,7 +766,7 @@ public:
 private:
     // Counts the bytes of the pieces in counted and returns SCE_KERNEL_OK, or the error for a piece
     // that can't be read, a piece with no buffer or pieces past the capacity, with counted up to there
-    SceInt32 check_pieces(const MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, SceSize &counted) const;
+    SceInt32 check_pieces(const MemState &mem, const MsgPipePieces &pieces, SceSize &counted) const;
     void waiter_added(ThreadState &thread) override;
     bool queues_behind_head(const ThreadState &thread) const override;
     void wait_ended(ThreadState &thread, SceInt32 result) override;

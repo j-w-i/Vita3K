@@ -1332,21 +1332,38 @@ static SceInt32 check_msg_pipe_args(Ptr<const MsgPipeVector> vectors, SceUInt32 
     return SCE_KERNEL_OK;
 }
 
-// Reads the block of a message pipe syscall that may wait and checks the call, giving the pipe or the
-// error
-static std::expected<MsgPipeRef, SceInt32> check_msg_pipe_wait(EmuEnvState &emuenv, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt, SceUInt32 modes, SceKernelMsgPipeVectorOpt &opt) {
+// Reads the block of a message pipe syscall that may wait and checks the call, giving the object or
+// the error. Only a call that doesn't wait takes an object that isn't a message pipe.
+static std::expected<Ref<KernelObject>, SceInt32> check_msg_pipe_wait(EmuEnvState &emuenv, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt, SceUInt32 modes, SceKernelMsgPipeVectorOpt &opt) {
     // The block is read whole before anything else, and a bad one runs no callbacks
     if (!copy_from_guest(emuenv.mem, &opt, pOpt.address(), sizeof(opt)))
         return std::unexpected(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     // The UID must name an object of any class before the arguments are checked
-    if (!emuenv.kernel.objects.find(msgPipeId))
+    Ref<KernelObject> object = emuenv.kernel.objects.find(msgPipeId);
+    if (!object)
         return std::unexpected(SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID);
     if (const SceInt32 error = check_msg_pipe_args(vectors, count, opt.mode, modes))
         return std::unexpected(error);
-    MsgPipeRef msgpipe = emuenv.kernel.objects.find<MsgPipe>(msgPipeId);
-    if (!msgpipe)
+    if (!(opt.mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) && !object->is<MsgPipe>())
         return std::unexpected(SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID);
-    return msgpipe;
+    return object;
+}
+
+// Makes a call that check_msg_pipe_wait() accepted
+static SceInt32 call_msg_pipe(EmuEnvState &emuenv, SceUID thread_id, MsgPipeRequests::Kind kind, const Ref<KernelObject> &object, Ptr<const MsgPipeVector> vectors, SceUInt32 count, const SceKernelMsgPipeVectorOpt &opt, bool callbacks) {
+    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    const MsgPipeRef msgpipe = ref_cast<MsgPipe>(object);
+    if (opt.mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) {
+        const SceInt32 result = emuenv.kernel.msg_pipe_requests.submit(*thread, kind, msgpipe, opt.mode, vectors, count, opt.timeout);
+        // Also if the request wasn't queued
+        if (callbacks)
+            thread->process_callbacks();
+        return result;
+    }
+    const MsgPipePieces pieces(vectors, count);
+    if (kind == MsgPipeRequests::Kind::send)
+        return msgpipe->send(*thread, opt.mode, pieces, opt.result, opt.timeout, callbacks);
+    return msgpipe->receive(*thread, opt.mode, pieces, opt.result, opt.timeout, callbacks);
 }
 
 // Reads the block of a message pipe try syscall and checks the call, giving the pipe or the error
@@ -1364,19 +1381,19 @@ static std::expected<MsgPipeRef, SceInt32> check_msg_pipe_try(EmuEnvState &emuen
 EXPORT(SceInt32, _sceKernelReceiveMsgPipeVector, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
     TRACY_FUNC(_sceKernelReceiveMsgPipeVector, msgPipeId, vectors, count, pOpt);
     SceKernelMsgPipeVectorOpt opt;
-    const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_RECEIVE_MODES, opt);
-    if (!msgpipe)
-        return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, false);
+    const auto object = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_RECEIVE_MODES, opt);
+    if (!object)
+        return RET_ERROR(object.error());
+    return call_msg_pipe(emuenv, thread_id, MsgPipeRequests::Kind::receive, *object, vectors, count, opt, false);
 }
 
 EXPORT(SceInt32, _sceKernelReceiveMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
     TRACY_FUNC(_sceKernelReceiveMsgPipeVectorCB, msgPipeId, vectors, count, pOpt);
     SceKernelMsgPipeVectorOpt opt;
-    const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_RECEIVE_MODES, opt);
-    if (!msgpipe)
-        return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, true);
+    const auto object = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_RECEIVE_MODES, opt);
+    if (!object)
+        return RET_ERROR(object.error());
+    return call_msg_pipe(emuenv, thread_id, MsgPipeRequests::Kind::receive, *object, vectors, count, opt, true);
 }
 
 EXPORT(SceUID, _sceKernelRegisterThreadEventHandler, Ptr<const char> name, SceUID thread_mask, SceUInt32 mask, sceKernelRegisterThreadEventHandlerOpt *opt) {
@@ -1403,19 +1420,19 @@ EXPORT(SceUID, _sceKernelRegisterThreadEventHandler, Ptr<const char> name, SceUI
 EXPORT(SceInt32, _sceKernelSendMsgPipeVector, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
     TRACY_FUNC(_sceKernelSendMsgPipeVector, msgPipeId, vectors, count, pOpt);
     SceKernelMsgPipeVectorOpt opt;
-    const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_SEND_MODES, opt);
-    if (!msgpipe)
-        return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, false);
+    const auto object = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_SEND_MODES, opt);
+    if (!object)
+        return RET_ERROR(object.error());
+    return call_msg_pipe(emuenv, thread_id, MsgPipeRequests::Kind::send, *object, vectors, count, opt, false);
 }
 
 EXPORT(SceInt32, _sceKernelSendMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
     TRACY_FUNC(_sceKernelSendMsgPipeVectorCB, msgPipeId, vectors, count, pOpt);
     SceKernelMsgPipeVectorOpt opt;
-    const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_SEND_MODES, opt);
-    if (!msgpipe)
-        return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, true);
+    const auto object = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_SEND_MODES, opt);
+    if (!object)
+        return RET_ERROR(object.error());
+    return call_msg_pipe(emuenv, thread_id, MsgPipeRequests::Kind::send, *object, vectors, count, opt, true);
 }
 
 EXPORT(SceInt32, _sceKernelSetEventWithNotifyCallback, SceUID event_id, SceUInt32 set_pattern, const SceKernelEventNotifyOpt *opt) {
@@ -1561,7 +1578,7 @@ EXPORT(SceInt32, _sceKernelTryReceiveMsgPipeVector, SceUID msgPipeId, Ptr<const 
     const auto msgpipe = check_msg_pipe_try(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_TRY_RECEIVE_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->try_receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result);
+    return (*msgpipe)->try_receive(*emuenv.kernel.get_thread(thread_id), opt.mode, MsgPipePieces(vectors, count), opt.result);
 }
 
 EXPORT(SceInt32, _sceKernelTrySendMsgPipeVector, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
@@ -1570,7 +1587,7 @@ EXPORT(SceInt32, _sceKernelTrySendMsgPipeVector, SceUID msgPipeId, Ptr<const Msg
     const auto msgpipe = check_msg_pipe_try(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_TRY_SEND_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->try_send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result);
+    return (*msgpipe)->try_send(*emuenv.kernel.get_thread(thread_id), opt.mode, MsgPipePieces(vectors, count), opt.result);
 }
 
 EXPORT(SceInt32, _sceKernelUnlockLwMutex, Ptr<SceKernelLwMutexWork> workarea, SceInt32 unlock_count) {

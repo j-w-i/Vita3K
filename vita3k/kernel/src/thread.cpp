@@ -335,6 +335,16 @@ void ThreadState::run_loop() {
     } while (finish_run(lock));
 }
 
+void ThreadState::run_kernel_worker() {
+    {
+        const std::lock_guard<std::mutex> lock(thread_mutex);
+        if (exiting())
+            return;
+        update_status(ThreadStatus::running);
+    }
+    std::get<HostEntry>(entry)(*this);
+}
+
 bool ThreadState::finish_run(std::unique_lock<std::mutex> &lock) {
     // The thread is ending. One that ran ends here: an exit leaves it dormant, while a delete
     // makes it gone for guest calls before its end waiters wake.

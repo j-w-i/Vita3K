@@ -8,6 +8,7 @@ set(SOURCE_LIST
 	include/kernel/kernel_object.h
 	include/kernel/object_limits.h
 	include/kernel/object_store.h
+	include/kernel/msgpipe_requests.h
 	include/kernel/debugger.h
 	include/kernel/load_self.h
 	include/kernel/callback.h
@@ -18,6 +19,7 @@ set(SOURCE_LIST
 	src/debugger.cpp
 	src/load_self.cpp
 	src/sync_primitives.cpp
+	src/msgpipe_requests.cpp
 	src/relocation.cpp
 	src/callback.cpp
 	src/memory.cpp
@@ -41,6 +43,7 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SOURCE_LIST})
 if(NOT ANDROID)
 	add_executable(
 		kernel-tests
+		tests/msgpipe_requests_tests.cpp
 		tests/object_limits_tests.cpp
 	)
 

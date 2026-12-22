@@ -95,7 +95,8 @@ static void thread_function(KernelState &kernel, ThreadStateRef thread) {
 }
 
 KernelState::KernelState()
-    : debugger(*this) {
+    : debugger(*this)
+    , msg_pipe_requests(*this) {
 }
 
 bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cpu_opt) {
@@ -265,6 +266,9 @@ void KernelState::process_exit() {
 
     std::unique_lock<std::mutex> lock(mutex);
     thread_deleted_cond.wait(lock, [this] { return threads.empty(); });
+    lock.unlock();
+    // With no thread left to make a request
+    msg_pipe_requests.stop();
 }
 
 SceUID KernelState::register_thread_event_handler(ThreadEventHandlerRef handler) {
