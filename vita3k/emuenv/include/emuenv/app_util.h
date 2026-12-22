@@ -184,6 +184,7 @@ enum SceAppUtilErrorCode : uint32_t {
 
 std::string construct_savedata0_path(const std::string &data, const char *ext = "");
 std::string construct_slotparam_path(const unsigned int data);
+void remove_savedata0_entry(IOState &io, const char *data, const fs::path &vita_fs_path, const char *export_name);
 SceUID create_savedata0_file(IOState &io, const std::string &path, const fs::path &vita_fs_path, const char *export_name);
 
 inline constexpr uint32_t SDSLOT_MAX_SLOTS = 256;

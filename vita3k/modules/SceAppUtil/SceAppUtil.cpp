@@ -258,6 +258,16 @@ SceUID create_savedata0_file(IOState &io, const std::string &path, const fs::pat
     return open_file(io, path.c_str(), SCE_O_WRONLY | SCE_O_CREAT, IO_MODE_WRITABLE, vita_fs_path, export_name);
 }
 
+// Removes a file of savedata0:, or a directory with what it holds
+void remove_savedata0_entry(IOState &io, const char *data, const fs::path &vita_fs_path, const char *export_name) {
+    const auto path = construct_savedata0_path(data);
+    // An empty name must not take the whole save data with it
+    if (device::normalize_path(path) == construct_savedata0_path(""))
+        LOG_ERROR("{}: {} names no entry of the save data", export_name, path);
+    else
+        remove_dir(io, path.c_str(), vita_fs_path, export_name, true);
+}
+
 std::string construct_slotparam_path(const unsigned int data) {
     return construct_savedata0_path("SlotParam_" + std::to_string(data), "bin");
 }
@@ -445,13 +455,8 @@ EXPORT(int, sceAppUtilSaveDataDataRemove, SceAppUtilSaveDataFileSlot *slot, SceA
     if (!has_data_paths(files, fileNum))
         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
 
-    for (unsigned int i = 0; i < fileNum; i++) {
-        const auto file = fs::path(construct_savedata0_path(files[i].dataPath.get(emuenv.mem)));
-        if (fs::is_regular_file(file)) {
-            remove_file(emuenv.io, file.string().c_str(), emuenv.vita_fs_path, export_name);
-        } else
-            remove_dir(emuenv.io, file.string().c_str(), emuenv.vita_fs_path, export_name, true);
-    }
+    for (unsigned int i = 0; i < fileNum; i++)
+        remove_savedata0_entry(emuenv.io, files[i].dataPath.get(emuenv.mem), emuenv.vita_fs_path, export_name);
 
     if (slot && fileNum > 0 && files[0].mode == SCE_APPUTIL_SAVEDATA_DATA_REMOVE_MODE_DEFAULT && !sdslot_delete_slot(emuenv, slot->id, export_name))
         return RET_ERROR(SCE_APPUTIL_ERROR_SAVEDATA_NO_SPACE_FS);

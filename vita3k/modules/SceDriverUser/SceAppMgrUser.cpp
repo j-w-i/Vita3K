@@ -30,6 +30,8 @@
 #include <modules/module_parent.h>
 #include <util/find.h>
 
+#include <algorithm>
+
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceAppMgrUser);
 
@@ -56,6 +58,21 @@ struct SceAppMgrSaveDataData {
     int unk_0x48;
 };
 static_assert(sizeof(SceAppMgrSaveDataData) == 0x4C);
+
+// Whether the block of a save or a remove is there and every item of it names an entry
+template <typename T>
+static bool has_data_items(const MemState &mem, Ptr<T> data) {
+    if (!data || !is_valid_addr_len(mem, data.address(), sizeof(T)))
+        return false;
+    const T &request = *data.get(mem);
+    if (request.fileNum <= 0)
+        return true;
+    const uint64_t files_size = static_cast<uint64_t>(request.fileNum) * sizeof(SceAppUtilSaveDataDataSaveItem);
+    if (!request.files || files_size > UINT32_MAX || !is_valid_addr_len(mem, request.files.address(), static_cast<uint32_t>(files_size)))
+        return false;
+    const auto *files = request.files.get(mem);
+    return std::all_of(files, files + request.fileNum, [](const auto &file) { return static_cast<bool>(file.dataPath); });
+}
 
 EXPORT(SceInt32, _sceAppMgrGetAppState, Ptr<SceAppMgrAppState> appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
     TRACY_FUNC(_sceAppMgrGetAppState, appState, sizeofSceAppMgrAppState, buildVersion);
@@ -707,15 +724,11 @@ EXPORT(int, sceAppMgrSaveDataAddMount, Ptr<const SceAppMgrSaveDataAddMountParam>
 
 EXPORT(int, sceAppMgrSaveDataDataRemove, Ptr<SceAppMgrSaveDataDataDelete> data) {
     TRACY_FUNC(sceAppMgrSaveDataDataRemove, data);
-    if (!data)
+    if (!has_data_items(emuenv.mem, data))
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
-    for (int i = 0; i < data.get(emuenv.mem)->fileNum; i++) {
-        const auto file = fs::path(construct_savedata0_path(data.get(emuenv.mem)->files.get(emuenv.mem)[i].dataPath.get(emuenv.mem)));
-        if (fs::is_regular_file(file)) {
-            remove_file(emuenv.io, file.string().c_str(), emuenv.vita_fs_path, export_name);
-        } else
-            remove_dir(emuenv.io, file.string().c_str(), emuenv.vita_fs_path, export_name, true);
-    }
+    const auto *request = data.get(emuenv.mem);
+    for (int i = 0; i < request->fileNum; i++)
+        remove_savedata0_entry(emuenv.io, request->files.get(emuenv.mem)[i].dataPath.get(emuenv.mem), emuenv.vita_fs_path, export_name);
 
     return 0;
 }
@@ -727,7 +740,7 @@ EXPORT(int, sceAppMgrSaveDataDataRemove2) {
 
 EXPORT(int, sceAppMgrSaveDataDataSave, Ptr<SceAppMgrSaveDataData> data) {
     TRACY_FUNC(sceAppMgrSaveDataDataSave, data);
-    if (!data)
+    if (!has_data_items(emuenv.mem, data))
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
     SceUID fd;
 
