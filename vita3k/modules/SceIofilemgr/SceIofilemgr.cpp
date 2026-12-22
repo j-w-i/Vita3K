@@ -115,6 +115,7 @@ EXPORT(int, _sceIoDevctlAsync) {
 
 EXPORT(int, _sceIoDopen, Ptr<const char> dir, Ptr<const _sceIoPathOpt> opt) {
     TRACY_FUNC(_sceIoDopen, dir, opt);
+    ThreadState::release_core();
     if (!copy_path_block(emuenv.mem, opt))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     std::string host_dir;
@@ -125,6 +126,7 @@ EXPORT(int, _sceIoDopen, Ptr<const char> dir, Ptr<const _sceIoPathOpt> opt) {
 
 EXPORT(int, _sceIoDread, const SceUID fd, Ptr<SceIoDirent> dir) {
     TRACY_FUNC(_sceIoDread, fd, dir);
+    ThreadState::release_core();
     return dread(emuenv, export_name, fd, dir);
 }
 
@@ -154,6 +156,7 @@ static int getstat_by_fd(EmuEnvState &emuenv, const char *export_name, SceUID fd
 
 EXPORT(int, _sceIoGetstat, Ptr<const char> file, Ptr<SceIoStat> stat, Ptr<const _sceIoPathOpt> opt) {
     TRACY_FUNC(_sceIoGetstat, file, stat, opt);
+    ThreadState::release_core();
     if (!copy_path_block(emuenv.mem, opt))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return getstat(emuenv, thread_id, export_name, file, stat);
@@ -199,6 +202,7 @@ EXPORT(int, _sceIoLseekAsync) {
 
 EXPORT(int, _sceIoMkdir, Ptr<const char> dir, const SceMode mode, Ptr<const _sceIoPathOpt> opt) {
     TRACY_FUNC(_sceIoMkdir, dir, mode, opt);
+    ThreadState::release_core();
     if (!copy_path_block(emuenv.mem, opt))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     std::string host_dir;
@@ -214,6 +218,7 @@ EXPORT(int, _sceIoMkdirAsync) {
 
 EXPORT(int, _sceIoOpen, Ptr<const char> file, const int flags, const SceMode mode, Ptr<const _sceIoPathOpt> opt) {
     TRACY_FUNC(_sceIoOpen, file, flags, mode, opt);
+    ThreadState::release_core();
     if (!copy_path_block(emuenv.mem, opt))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     std::string host_file;
@@ -231,6 +236,7 @@ EXPORT(int, _sceIoOpenAsync) {
 
 EXPORT(SceSSize, _sceIoPread, SceUID fd, Ptr<void> buf, SceSize size, Ptr<const _sceIoOffsetOpt> offset) {
     TRACY_FUNC(_sceIoPread, fd, buf, size, offset);
+    ThreadState::release_core();
     // The syscall copies 0x10 bytes of the block
     _sceIoOffsetOpt block;
     if (!is_valid_addr_len(emuenv.mem, offset.address(), 0x10) || !copy_from_guest(emuenv.mem, &block, offset.address(), sizeof(block)))
@@ -245,6 +251,7 @@ EXPORT(int, _sceIoPreadAsync) {
 
 EXPORT(SceSSize, _sceIoPwrite, SceUID fd, Ptr<const void> buf, SceSize size, Ptr<const _sceIoOffsetOpt> offset) {
     TRACY_FUNC(_sceIoPwrite, fd, buf, size, offset);
+    ThreadState::release_core();
     // The syscall copies 0x10 bytes of the block
     _sceIoOffsetOpt block;
     if (!is_valid_addr_len(emuenv.mem, offset.address(), 0x10) || !copy_from_guest(emuenv.mem, &block, offset.address(), sizeof(block)))
@@ -259,6 +266,7 @@ EXPORT(int, _sceIoPwriteAsync) {
 
 EXPORT(int, _sceIoRemove, Ptr<const char> path, Ptr<const _sceIoPathOpt> opt) {
     TRACY_FUNC(_sceIoRemove, path, opt);
+    ThreadState::release_core();
     if (!copy_path_block(emuenv.mem, opt))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     std::string host_path;
@@ -274,6 +282,7 @@ EXPORT(int, _sceIoRemoveAsync) {
 
 EXPORT(int, _sceIoRename, Ptr<const char> old_name, Ptr<const char> new_name, Ptr<const _sceIoRenameOpt> opt) {
     TRACY_FUNC(_sceIoRename, old_name, new_name, opt);
+    ThreadState::release_core();
     if (!copy_path_block(emuenv.mem, opt))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     std::string host_old_name;
@@ -292,6 +301,7 @@ EXPORT(int, _sceIoRenameAsync) {
 
 EXPORT(int, _sceIoRmdir, Ptr<const char> path, Ptr<const _sceIoPathOpt> opt) {
     TRACY_FUNC(_sceIoRmdir, path, opt);
+    ThreadState::release_core();
     if (!copy_path_block(emuenv.mem, opt))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     std::string host_path;
@@ -308,6 +318,7 @@ EXPORT(int, _sceIoRmdirAsync) {
 // The flag is for the sync of a mounted device, which the host has nothing for
 EXPORT(int, _sceIoSync, Ptr<const char> device, const SceUInt32 flag, Ptr<const _sceIoPathOpt> opt) {
     TRACY_FUNC(_sceIoSync, device, flag, opt);
+    ThreadState::release_core();
     if (!copy_path_block(emuenv.mem, opt))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     std::string host_device;
@@ -333,6 +344,8 @@ EXPORT(SceUID, sceIoChstatByFdAsync, const SceUID fd, Ptr<const SceIoStat> stat,
 
 EXPORT(int, sceIoClose, const SceUID fd) {
     TRACY_FUNC(sceIoClose, fd);
+    // Waits for the async requests of the descriptor
+    ThreadState::release_core();
     // The async requests on the descriptor still get their file
     emuenv.io.async.wait_for_descriptor(fd);
     return close_file(emuenv.io, fd, export_name);
@@ -411,6 +424,7 @@ EXPORT(int, sceIoLseek32, const SceUID fd, const int32_t offset, const SceIoSeek
 
 EXPORT(int, sceIoRead, const SceUID fd, Ptr<void> data, const SceSize size) {
     TRACY_FUNC(sceIoRead, fd, data, size);
+    ThreadState::release_core();
     return read_guest_buffer(emuenv.io, emuenv.mem, fd, data.address(), size, export_name);
 }
 
@@ -447,6 +461,7 @@ EXPORT(int, sceIoSetThreadDefaultPriorityForSystem) {
 // The flag isn't read
 EXPORT(int, sceIoSyncByFd, const SceUID fd, const int flag) {
     TRACY_FUNC(sceIoSyncByFd, fd, flag);
+    ThreadState::release_core();
     return sync_file(emuenv.io, fd, export_name);
 }
 
@@ -457,6 +472,7 @@ EXPORT(SceUID, sceIoSyncByFdAsync, const SceUID fd, const int flag, Ptr<SceIoAsy
 
 EXPORT(int, sceIoWrite, const SceUID fd, Ptr<const void> data, const SceSize size) {
     TRACY_FUNC(sceIoWrite, fd, data, size);
+    ThreadState::release_core();
     return write_guest_buffer(emuenv.io, emuenv.mem, fd, data.address(), size, export_name);
 }
 

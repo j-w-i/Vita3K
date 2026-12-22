@@ -785,6 +785,7 @@ EXPORT(SceUID, sceIoOpenAsync, Ptr<const char> file, const int flags, const SceM
 
 EXPORT(SceSSize, sceIoPread, SceUID fd, Ptr<void> buf, SceSize nbyte, SceOff offset) {
     TRACY_FUNC(sceIoPread, fd, buf, nbyte, offset);
+    ThreadState::release_core();
     return pread_guest_buffer(emuenv.io, emuenv.mem, fd, buf.address(), nbyte, offset, export_name);
 }
 
@@ -795,6 +796,7 @@ EXPORT(SceUID, sceIoPreadAsync, SceUID fd, Ptr<void> buf, SceSize nbyte, SceOff 
 
 EXPORT(SceSSize, sceIoPwrite, SceUID fd, Ptr<const void> buf, SceSize nbyte, SceOff offset) {
     TRACY_FUNC(sceIoPwrite, fd, buf, nbyte, offset);
+    ThreadState::release_core();
     return pwrite_guest_buffer(emuenv.io, emuenv.mem, fd, buf.address(), nbyte, offset, export_name);
 }
 

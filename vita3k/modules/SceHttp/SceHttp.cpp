@@ -201,6 +201,7 @@ EXPORT(int, sceHttpCookieImport) {
 
 EXPORT(SceInt, sceHttpCreateConnectionWithURL, SceInt tmplId, const char *url, SceBool enableKeepalive) {
     TRACY_FUNC(sceHttpCreateConnectionWithURL, tmplId, url, enableKeepalive);
+    ThreadState::release_core();
     if (!emuenv.http.inited)
         return RET_ERROR(SCE_HTTP_ERROR_BEFORE_INIT);
 
@@ -875,6 +876,7 @@ EXPORT(SceInt, sceHttpParseStatusLine, const char *statusLine, SceSize lineLen, 
 
 EXPORT(SceInt, sceHttpReadData, SceInt reqId, void *data, SceSize size) {
     TRACY_FUNC(sceHttpReadData, reqId, data, size);
+    ThreadState::release_core();
     if (!emuenv.http.inited)
         return RET_ERROR(SCE_HTTP_ERROR_BEFORE_INIT);
 
@@ -961,6 +963,7 @@ static void delay_thread(EmuEnvState &emuenv, SceUID thread_id, int ms) {
 
 EXPORT(SceInt, sceHttpSendRequest, SceInt reqId, const char *postData, SceSize size) {
     TRACY_FUNC(sceHttpSendRequest, reqId, postData, size);
+    ThreadState::release_core();
     if (!emuenv.http.inited)
         return RET_ERROR(SCE_HTTP_ERROR_BEFORE_INIT);
 

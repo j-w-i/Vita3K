@@ -1344,7 +1344,7 @@ void shutdown(EmuEnvState &emuenv) {
     emuenv.renderer->command_finish_one.notify_all();
 
     // wait for any deferred GXM callback to finish before continuing shutdown
-    const std::lock_guard<std::shared_mutex> callback_guard(emuenv.gxm.callback_lock);
+    const auto callback_guard = ThreadState::lock_releasing_core(emuenv.gxm.callback_lock);
 }
 
 // Compatibility mask libgxm computes at module start, older apps get more permissive checks

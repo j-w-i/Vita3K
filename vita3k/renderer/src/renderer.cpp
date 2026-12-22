@@ -36,6 +36,7 @@
 #include <renderer/vulkan/functions.h>
 
 #include <gxm/functions.h>
+#include <kernel/thread/thread_state.h>
 #include <util/log.h>
 
 namespace renderer {
@@ -342,6 +343,8 @@ void sync_surface_for_cpu_read(State &state, Address address) {
         return;
     }
 
+    // The guest thread may be in its guest code here, at an access to the surface
+    ThreadState::release_core();
     // The command only starts the sync, which ends when the wait thread gets to the callback it pushed
     while (done.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
         if (state.render_abort.load(std::memory_order_relaxed))

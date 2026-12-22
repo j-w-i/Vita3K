@@ -21,6 +21,7 @@
 
 #include <camera/camera.h>
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceCamera);
@@ -224,6 +225,8 @@ EXPORT(int, sceCameraRead, SceCameraDevice devnum, SceCameraRead *pRead) {
         sizeUBase = camera.info.sizeUBase;
         sizeVBase = camera.info.sizeVBase;
     }
+    // Waits for the next frame
+    ThreadState::release_core();
     auto res = camera.read(pRead, pIBase, pUBase, pVBase, sizeIBase, sizeUBase, sizeVBase, emuenv.kernel.process_start);
     return res;
 }

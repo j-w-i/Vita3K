@@ -783,8 +783,10 @@ EXPORT(void, sceNetCtlTerm) {
         emuenv.netctl.adhocCondVar.notify_all();
     }
 
-    if (emuenv.netctl.adhocThread.joinable())
+    if (emuenv.netctl.adhocThread.joinable()) {
+        ThreadState::release_core();
         emuenv.netctl.adhocThread.join();
+    }
 
     emuenv.netctl.adhocState = SCE_NET_CTL_STATE_DISCONNECTED;
     emuenv.netctl.adhocEvent = SCE_NET_CTL_EVENT_TYPE_NONE;

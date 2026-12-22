@@ -28,6 +28,7 @@
 #include <renderer/vulkan/state.h>
 #include <renderer/vulkan/types.h>
 
+#include <kernel/thread/thread_state.h>
 #include <renderer/functions.h>
 #include <util/tracy.h>
 
@@ -128,6 +129,7 @@ int wait_for_status(State &state, int *status, int signal, bool wake_on_equal) {
         return *status;
     }
 
+    ThreadState::release_core();
     // unblock threads if shutting down
     state.command_finish_one.wait(lock, [&]() {
         return state.render_abort.load(std::memory_order_relaxed)
@@ -166,6 +168,9 @@ void subject_done(SceGxmSyncObject *sync_object, const uint32_t timestamp) {
 
 void submit_command_list(State &state, renderer::Context *context, CommandList &command_list) {
     command_list.context = context;
+    // The push waits for the renderer while the queue is full
+    if (state.command_buffer_queue.size() >= state.command_buffer_queue.maxPendingCount_)
+        ThreadState::release_core();
     state.command_buffer_queue.push(std::move(command_list));
 }
 } // namespace renderer

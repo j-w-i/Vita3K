@@ -188,6 +188,8 @@ struct SceKernelBootimageInfo {
 constexpr uint32_t nid_sceKernelBootimageInfo = 0x9C08E88A;
 
 SceUID load_module(EmuEnvState &emuenv, const std::string &module_path, uint16_t flags) {
+    // Reading, decrypting and relocating a module takes long
+    ThreadState::release_core();
     LOG_INFO("Loading module \"{}\"", module_path);
     if (module_path.starts_with("vs0:sys/external/")) {
         // check if module is LLEd or not
@@ -582,26 +584,26 @@ static bool is_sysmodule_id_loaded(const SysmoduleId &id, const SysmoduleSlot &s
 
 SceInt32 load_sys_module(EmuEnvState &emuenv, SceSysmoduleModuleId module_id) {
     Sysmodules &sysmodules = emuenv.kernel.sysmodules;
-    const std::lock_guard<std::mutex> lock(sysmodules.mutex);
+    const auto lock = ThreadState::lock_releasing_core(sysmodules.mutex);
     return load_sysmodule_id(emuenv, sysmodule_ids[module_id], sysmodules.ids[module_id], 0, Ptr<const void>{}, nullptr);
 }
 
 SceInt32 unload_sys_module(EmuEnvState &emuenv, SceSysmoduleModuleId module_id) {
     Sysmodules &sysmodules = emuenv.kernel.sysmodules;
-    const std::lock_guard<std::mutex> lock(sysmodules.mutex);
+    const auto lock = ThreadState::lock_releasing_core(sysmodules.mutex);
     return unload_sysmodule_id(emuenv, sysmodule_ids[module_id], sysmodules.ids[module_id]);
 }
 
 bool is_sys_module_loaded(EmuEnvState &emuenv, SceSysmoduleModuleId module_id) {
     Sysmodules &sysmodules = emuenv.kernel.sysmodules;
-    const std::lock_guard<std::mutex> lock(sysmodules.mutex);
+    const auto lock = ThreadState::lock_releasing_core(sysmodules.mutex);
     return is_sysmodule_id_loaded(sysmodule_ids[module_id], sysmodules.ids[module_id]);
 }
 
 SceInt32 load_sys_module_internal_with_arg(EmuEnvState &emuenv, SceSysmoduleInternalModuleId module_id, SceSize args, Ptr<void> argp, int *retcode) {
     const uint16_t index = module_id & 0xFFFF;
     Sysmodules &sysmodules = emuenv.kernel.sysmodules;
-    const std::lock_guard<std::mutex> lock(sysmodules.mutex);
+    const auto lock = ThreadState::lock_releasing_core(sysmodules.mutex);
     if (retcode)
         *retcode = 0;
     return load_sysmodule_id(emuenv, sysmodule_internal_ids[index], sysmodules.internal_ids[index], args, argp, retcode);
@@ -610,14 +612,14 @@ SceInt32 load_sys_module_internal_with_arg(EmuEnvState &emuenv, SceSysmoduleInte
 SceInt32 unload_sys_module_internal(EmuEnvState &emuenv, SceSysmoduleInternalModuleId module_id) {
     const uint16_t index = module_id & 0xFFFF;
     Sysmodules &sysmodules = emuenv.kernel.sysmodules;
-    const std::lock_guard<std::mutex> lock(sysmodules.mutex);
+    const auto lock = ThreadState::lock_releasing_core(sysmodules.mutex);
     return unload_sysmodule_id(emuenv, sysmodule_internal_ids[index], sysmodules.internal_ids[index]);
 }
 
 bool is_sys_module_internal_loaded(EmuEnvState &emuenv, SceSysmoduleInternalModuleId module_id) {
     const uint16_t index = module_id & 0xFFFF;
     Sysmodules &sysmodules = emuenv.kernel.sysmodules;
-    const std::lock_guard<std::mutex> lock(sysmodules.mutex);
+    const auto lock = ThreadState::lock_releasing_core(sysmodules.mutex);
     return is_sysmodule_id_loaded(sysmodule_internal_ids[index], sysmodules.internal_ids[index]);
 }
 

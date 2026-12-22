@@ -211,7 +211,7 @@ static bool is_internal_table(SceSysmoduleInternalModuleId module_id) {
 // Loads an id whose modules all stay HLE, it counts as loaded with nothing to load
 static SceInt32 load_hle_sys_module(EmuEnvState &emuenv, SceSysmoduleModuleId module_id) {
     Sysmodules &sysmodules = emuenv.kernel.sysmodules;
-    const std::lock_guard<std::mutex> lock(sysmodules.mutex);
+    const auto lock = ThreadState::lock_releasing_core(sysmodules.mutex);
     SysmoduleSlot &slot = sysmodules.ids[module_id];
     slot.count++;
     slot.progress = sysmodule_ids[module_id].modules.size();
@@ -220,7 +220,7 @@ static SceInt32 load_hle_sys_module(EmuEnvState &emuenv, SceSysmoduleModuleId mo
 
 static SceInt32 unload_hle_sys_module(EmuEnvState &emuenv, SceSysmoduleModuleId module_id) {
     Sysmodules &sysmodules = emuenv.kernel.sysmodules;
-    const std::lock_guard<std::mutex> lock(sysmodules.mutex);
+    const auto lock = ThreadState::lock_releasing_core(sysmodules.mutex);
     SysmoduleSlot &slot = sysmodules.ids[module_id];
     if (!slot.count)
         return SCE_SYSMODULE_ERROR_UNLOADED;
