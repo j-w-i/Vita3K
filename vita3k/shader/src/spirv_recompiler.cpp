@@ -1087,7 +1087,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     if (program_type == SceGxmProgramType::Vertex) {
         // Create the default reg uniform buffer
-        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32 };
+        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32 };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1112,6 +1112,10 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_VERT_UNIFORM_MEMBER(z_offset);
         ADD_VERT_UNIFORM_MEMBER(z_scale);
         ADD_VERT_UNIFORM_MEMBER(unclamped_depth);
+        ADD_VERT_UNIFORM_MEMBER(point_size);
+        ADD_VERT_UNIFORM_MEMBER(point_size_scale);
+        ADD_VERT_UNIFORM_MEMBER(point_size_min);
+        ADD_VERT_UNIFORM_MEMBER(point_size_max);
 
 #undef ADD_VERT_UNIFORM_MEMBER
 #define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                \
@@ -1867,6 +1871,10 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
     o_op.num = 0;
     o_op.swizzle = SWIZZLE_CHANNEL_4_DEFAULT;
 
+    const auto load_uniform = [&](const VertUniformFieldId field) {
+        return b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(field) }), spv::NoPrecision);
+    };
+
     for (const auto &[vo, properties] : vertex_properties_map) {
         if (vertex_outputs & vo) {
             // TODO: use real component_count, for now only force PSIZE to have a component count of 1 and other to 4
@@ -2012,6 +2020,9 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 cond_builder.makeEndIf();
             } else if (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE) {
                 b.addDecoration(out_var, spv::DecorationBuiltIn, spv::BuiltInPointSize);
+                // The size is in pixels of the guest
+                o_val = b.createBinOp(spv::OpFMul, out_type, o_val, load_uniform(VERT_UNIFORM_point_size_scale));
+                o_val = b.createBuiltinCall(out_type, utils.std_builtins, GLSLstd450FClamp, { o_val, load_uniform(VERT_UNIFORM_point_size_min), load_uniform(VERT_UNIFORM_point_size_max) });
                 b.createStore(o_val, out_var);
             } else if (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR0 || vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR1) {
                 const spv::Id zero = utils::make_uniform_vector_from_type(b, out_type, 0.0f);
@@ -2024,6 +2035,14 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
 
             o_op.num += properties.component_count;
         }
+    }
+
+    if (!(vertex_outputs & SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE)) {
+        // The size is undefined for a draw of points if the shader does not write it, it is ignored by the other draws
+        const spv::Id point_size_var = b.createVariable(spv::NoPrecision, spv::StorageClassOutput, b.makeFloatType(32), "v_Psize");
+        b.addDecoration(point_size_var, spv::DecorationBuiltIn, spv::BuiltInPointSize);
+        translation_state.interfaces.push_back(point_size_var);
+        b.createStore(load_uniform(VERT_UNIFORM_point_size), point_size_var);
     }
 
     b.makeReturn(false);

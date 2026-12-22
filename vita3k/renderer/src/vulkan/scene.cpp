@@ -709,6 +709,13 @@ static void draw_visible_sides(VKContext &context, SceGxmPrimitiveType type, Sce
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
     vert_ublock.unclamped_depth = context.record.unclamped_depth ? 1.0f : 0.0f;
+    // without this feature, 1 is the only valid size
+    const bool large_points = context.state.physical_device_features.largePoints;
+    const auto &point_size_range = context.state.physical_device_properties.limits.pointSizeRange;
+    vert_ublock.point_size_min = large_points ? point_size_range[0] : 1.0f;
+    vert_ublock.point_size_max = large_points ? point_size_range[1] : 1.0f;
+    vert_ublock.point_size_scale = context.state.res_multiplier;
+    vert_ublock.point_size = std::clamp(context.record.line_width * context.state.res_multiplier, vert_ublock.point_size_min, vert_ublock.point_size_max);
     vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
     vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
 
@@ -873,7 +880,6 @@ static void draw_visible_sides(VKContext &context, SceGxmPrimitiveType type, Sce
     context.fragment_uniform_storage_allocated = false;
 }
 
-} // namespace renderer::vulkan
 void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
     Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config, int32_t base_vertex) {
     GxmRecordState &record = context.record;
@@ -894,3 +900,4 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     context.refresh_pipeline = true;
 }
 
+} // namespace renderer::vulkan

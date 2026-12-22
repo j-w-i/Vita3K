@@ -290,6 +290,9 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     else
         gl_state.features.support_zero_to_one_depth = false;
+
+    // OpenGL ES always uses the point size of the shader
+    glEnable(GL_PROGRAM_POINT_SIZE);
 #endif
 
     if (gl_state.features.direct_fragcolor) {

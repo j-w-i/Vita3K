@@ -410,7 +410,7 @@ void sync_point_line_width(const GLState &state, GLContext &context, const std::
     if (cache.point_line_width_valid && cache.line_width == w)
         return;
     glLineWidth(w);
-    glPointSize(w);
+    // the vertex shader writes the point size
     cache.line_width = w;
     cache.point_line_width_valid = true;
 }
