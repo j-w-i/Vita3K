@@ -18,10 +18,16 @@
 #include <module/module.h>
 
 #include <SDL3/SDL_audio.h>
+#include <SDL3/SDL_timer.h>
 #include <audio/state.h>
+#include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
 #include <util/tracy.h>
 
-#define PORT_ID 0
+// A process has one port at most, and the port IDs start at 0x80
+#define PORT_ID 0x80
+// The mic gain a port opens with
+#define DEFAULT_MIC_GAIN 0x1060
 
 TRACY_MODULE_NAME(SceAudioIn);
 
@@ -29,6 +35,13 @@ enum SceAudioInPortType {
     SCE_AUDIO_IN_PORT_TYPE_VOICE = 0,
     SCE_AUDIO_IN_PORT_TYPE_RAW = 2
 };
+
+// The types that sceAudioInOpenPort takes and that have no name in the SDK
+constexpr int PORT_TYPE_VOICE_ALT = 0x10;
+constexpr int PORT_TYPE_RAW_ALT = 0x12;
+constexpr int PORT_TYPE_RAW_48K = 0x1F;
+// A flag of the type that changes nothing for the checks
+constexpr int PORT_TYPE_FLAG = 0x400;
 
 enum SceAudioInParam {
     SCE_AUDIO_IN_PARAM_FORMAT_S16_MONO = 0,
@@ -85,7 +98,8 @@ EXPORT(int, sceAudioInGetAdopt, SceAudioInPortType portType) {
     if (portType != SCE_AUDIO_IN_PORT_TYPE_VOICE && portType != SCE_AUDIO_IN_PORT_TYPE_RAW) {
         return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_TYPE);
     }
-    return 1;
+    // The app in the foreground gets the input, once it has a port
+    return emuenv.audio.in_port.running ? 1 : 0;
 }
 
 EXPORT(int, sceAudioInGetInput) {
@@ -93,9 +107,13 @@ EXPORT(int, sceAudioInGetInput) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAudioInGetMicGain) {
-    TRACY_FUNC(sceAudioInGetMicGain);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAudioInGetMicGain, int port) {
+    TRACY_FUNC(sceAudioInGetMicGain, port);
+    if (port != PORT_ID || !emuenv.audio.in_port.running)
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_TYPE);
+
+    // Bit 30 of a negative gain is cleared, which tells it from an error
+    return static_cast<int>(static_cast<uint32_t>(static_cast<int32_t>(emuenv.audio.in_port.mic_gain)) & ~0x40000000U);
 }
 
 EXPORT(int, sceAudioInGetStatus, int select) {
@@ -106,26 +124,42 @@ EXPORT(int, sceAudioInGetStatus, int select) {
     return emuenv.audio.in_port.running ? 0 : 1;
 }
 
-EXPORT(int, sceAudioInInput, int port, void *destPtr) {
+EXPORT(int, sceAudioInInput, int port, Ptr<void> destPtr) {
     TRACY_FUNC(sceAudioInInput, port, destPtr);
-    if (!emuenv.audio.in_port.running) {
+    AudioInPort &in_port = emuenv.audio.in_port;
+    if (port != PORT_ID || !in_port.running) {
         return RET_ERROR(SCE_AUDIO_IN_ERROR_NOT_OPENED);
     }
-    if (port != PORT_ID) {
-        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_PARAM);
+    if (!destPtr || !is_writable_addr_len(emuenv.mem, destPtr.address(), in_port.len_bytes)) {
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_POINTER);
     }
 
-    auto to_read = emuenv.audio.in_port.len_bytes;
-    do {
-        auto readed = SDL_GetAudioStreamData(static_cast<SDL_AudioStream *>(emuenv.audio.in_port.id), destPtr, to_read);
-        if (readed < 0) {
-            LOG_ERROR("AudioIn: Error while reading audio stream: {}", SDL_GetError());
-            return RET_ERROR(SCE_AUDIO_IN_ERROR_FATAL);
+    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_FATAL);
+    const ThreadState::HostWait waiting(*thread);
+
+    auto *dest = destPtr.cast<uint8_t>().get(emuenv.mem);
+    int to_read = in_port.len_bytes;
+    while (true) {
+        {
+            const std::lock_guard<std::mutex> lock(emuenv.audio.mutex);
+            // The port may be released or the app may end while this waits
+            if (!in_port.running)
+                return RET_ERROR(SCE_AUDIO_IN_ERROR_NOT_OPENED);
+            const int bytes_read = SDL_GetAudioStreamData(static_cast<SDL_AudioStream *>(in_port.id), dest, to_read);
+            if (bytes_read < 0) {
+                LOG_ERROR("AudioIn: Error while reading audio stream: {}", SDL_GetError());
+                return RET_ERROR(SCE_AUDIO_IN_ERROR_FATAL);
+            }
+            to_read -= bytes_read;
+            dest += bytes_read;
         }
-        to_read -= readed;
-        destPtr = reinterpret_cast<char *>(destPtr) + readed;
-    } while (to_read > 0);
-    return 0;
+        if (to_read <= 0)
+            return 0;
+        // The microphone gives its samples in real time
+        SDL_Delay(1);
+    }
 }
 
 EXPORT(int, sceAudioInInputWithInputDeviceState) {
@@ -135,46 +169,54 @@ EXPORT(int, sceAudioInInputWithInputDeviceState) {
 
 EXPORT(int, sceAudioInOpenPort, SceAudioInPortType portType, int grain, int freq, SceAudioInParam param) {
     TRACY_FUNC(sceAudioInOpenPort, portType, grain, freq, param);
-    if (emuenv.audio.in_port.running) {
-        return RET_ERROR(SCE_AUDIO_IN_ERROR_PORT_FULL);
-    }
-    if (param != SCE_AUDIO_IN_PARAM_FORMAT_S16_MONO) {
-        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_PARAM);
-    }
-    if (portType != SCE_AUDIO_IN_PORT_TYPE_VOICE && portType != SCE_AUDIO_IN_PORT_TYPE_RAW) {
+    bool valid_freq = false;
+    bool valid_grain = false;
+    switch (static_cast<int>(portType) & ~PORT_TYPE_FLAG) {
+    case SCE_AUDIO_IN_PORT_TYPE_VOICE:
+    case PORT_TYPE_VOICE_ALT:
+        valid_freq = freq == 16000;
+        valid_grain = grain == 256 || grain == 512;
+        break;
+    case SCE_AUDIO_IN_PORT_TYPE_RAW:
+    case PORT_TYPE_RAW_ALT:
+        valid_freq = freq == 16000 || freq == 48000;
+        valid_grain = grain == (freq == 16000 ? 256 : 768);
+        break;
+    case PORT_TYPE_RAW_48K:
+        valid_freq = freq == 48000;
+        valid_grain = grain == 768;
+        break;
+    default:
         return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_TYPE);
     }
-    if (portType == SCE_AUDIO_IN_PORT_TYPE_VOICE) {
-        if (freq != 16000) {
-            return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_SAMPLE_FREQ);
-        }
-        if (grain != 256 && grain != 512) {
-            return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PARAMETER);
-        }
-    }
-    if (portType == SCE_AUDIO_IN_PORT_TYPE_RAW) {
-        if (freq != 16000 && freq != 48000) {
-            return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_SAMPLE_FREQ);
-        }
-        if ((grain != 256 && freq == 16000) || (grain != 768 && freq == 48000)) {
-            return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PARAMETER);
-        }
-    }
+    if (!valid_freq)
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_SAMPLE_FREQ);
+    if (!valid_grain)
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_SIZE);
+    if (param != SCE_AUDIO_IN_PARAM_FORMAT_S16_MONO)
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_PARAM);
+
+    AudioInPort &in_port = emuenv.audio.in_port;
+    const std::lock_guard<std::mutex> lock(emuenv.audio.mutex);
+    if (in_port.running)
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_PORT_FULL);
 
     SDL_AudioSpec desired = {
         .format = SDL_AUDIO_S16LE,
         .channels = 1,
         .freq = freq
     };
-    emuenv.audio.in_port.id = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &desired, nullptr, nullptr);
-    if (!emuenv.audio.in_port.id) {
+    in_port.id = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &desired, nullptr, nullptr);
+    if (!in_port.id) {
+        LOG_ERROR("AudioIn: Error while opening the recording device: {}", SDL_GetError());
         return RET_ERROR(SCE_AUDIO_IN_ERROR_FATAL);
     }
 
-    SDL_ResumeAudioStreamDevice(static_cast<SDL_AudioStream *>(emuenv.audio.in_port.id));
+    SDL_ResumeAudioStreamDevice(static_cast<SDL_AudioStream *>(in_port.id));
 
-    emuenv.audio.in_port.len_bytes = grain * 2;
-    emuenv.audio.in_port.running = true;
+    in_port.len_bytes = grain * 2;
+    in_port.mic_gain = DEFAULT_MIC_GAIN;
+    in_port.running = true;
     return PORT_ID;
 }
 
@@ -185,14 +227,14 @@ EXPORT(int, sceAudioInOpenPortForDiag) {
 
 EXPORT(int, sceAudioInReleasePort, int port) {
     TRACY_FUNC(sceAudioInReleasePort, port);
-    if (port != PORT_ID) {
-        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_PARAM);
-    }
-    if (!emuenv.audio.in_port.running) {
+    AudioInPort &in_port = emuenv.audio.in_port;
+    const std::lock_guard<std::mutex> lock(emuenv.audio.mutex);
+    if (port != PORT_ID || !in_port.running) {
         return RET_ERROR(SCE_AUDIO_IN_ERROR_NOT_OPENED);
     }
-    emuenv.audio.in_port.running = false;
-    SDL_DestroyAudioStream(static_cast<SDL_AudioStream *>(emuenv.audio.in_port.id));
+    in_port.running = false;
+    SDL_DestroyAudioStream(static_cast<SDL_AudioStream *>(in_port.id));
+    in_port.id = nullptr;
     return 0;
 }
 
@@ -201,9 +243,14 @@ EXPORT(int, sceAudioInSelectInput) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAudioInSetMicGain) {
-    TRACY_FUNC(sceAudioInSetMicGain);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAudioInSetMicGain, int port, int gain) {
+    TRACY_FUNC(sceAudioInSetMicGain, port, gain);
+    if (port != PORT_ID || !emuenv.audio.in_port.running)
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_TYPE);
+
+    // The low 16 bits are kept. The host sets the level of its own microphone.
+    emuenv.audio.in_port.mic_gain = static_cast<int16_t>(gain);
+    return 0;
 }
 
 EXPORT(int, sceAudioInSetMute) {

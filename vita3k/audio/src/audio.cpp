@@ -39,6 +39,8 @@ void AudioState::stop_all_ports() {
         for (auto &[_, port] : out_ports) {
             port->stopping = true;
         }
+        // Ends the inputs that wait for samples. The stream goes in deinit.
+        in_port.running = false;
     }
     if (adapter)
         adapter->wake_all_ports();
@@ -51,14 +53,12 @@ void AudioState::deinit() {
 
     out_ports.clear();
 
-    if (in_port.running) {
+    if (in_port.id) {
         SDL_DestroyAudioStream(static_cast<SDL_AudioStream *>(in_port.id));
         in_port.id = nullptr;
         in_port.running = false;
         in_port.len_bytes = 0;
     }
-
-    next_port_id = 1;
 }
 
 void AudioState::set_backend(const std::string &adapter_name) {
@@ -90,6 +90,8 @@ AudioOutPortPtr AudioState::open_port(int nb_channels, int freq, int nb_sample) 
     if (!adapter)
         return nullptr;
     AudioOutPortPtr port = adapter->open_port(nb_channels, freq, nb_sample);
+    if (!port)
+        return nullptr;
     set_volume(*port, port->volume);
     return port;
 }
