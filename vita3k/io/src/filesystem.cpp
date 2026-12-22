@@ -18,6 +18,7 @@
 #include <io/filesystem.h>
 #include <io/util.h>
 
+#include <array>
 #include <cerrno>
 #include <cstdio>
 
@@ -197,16 +198,6 @@ static int set_creation_time(const fs::path &path, const HostTime created) {
 static HostTime creation_time(const fs::path &, const struct ::stat &entry) {
     return from_timespec(entry.st_birthtimespec);
 }
-
-static int set_creation_time(const fs::path &path, const HostTime created) {
-    attrlist attributes{};
-    attributes.bitmapcount = ATTR_BIT_MAP_COUNT;
-    attributes.commonattr = ATTR_CMN_CRTIME;
-    timespec time = to_timespec(created);
-    if (setattrlist(path.c_str(), &attributes, &time, sizeof(time), 0) == 0)
-        return 0;
-    return errno == ENOTSUP ? 0 : errno;
-}
 #else
 static HostTime creation_time(const fs::path &, const struct ::stat &entry) {
     return from_timespec(entry.st_ctim);
@@ -237,10 +228,41 @@ bool stat_host(const fs::path &path, HostStat &stat) {
 }
 
 int set_host_times(const fs::path &path, const std::optional<HostTime> created, const std::optional<HostTime> accessed, const std::optional<HostTime> modified) {
+#ifdef __APPLE__
+    // One call for all of them, since the file system moves the creation time back to an older modification
+    // time that is set without one
+    attrlist attributes{};
+    attributes.bitmapcount = ATTR_BIT_MAP_COUNT;
+    // In the order of the bits
+    std::array<timespec, 3> values{};
+    size_t count = 0;
+    const auto add = [&](const attrgroup_t attribute, const timespec &value) {
+        attributes.commonattr |= attribute;
+        values[count++] = value;
+    };
+    struct ::stat entry;
+    if (created) {
+        add(ATTR_CMN_CRTIME, to_timespec(*created));
+    } else if (modified) {
+        if (::stat(path.c_str(), &entry) != 0)
+            return errno;
+        add(ATTR_CMN_CRTIME, entry.st_birthtimespec);
+    }
+    if (modified)
+        add(ATTR_CMN_MODTIME, to_timespec(*modified));
+    if (accessed)
+        add(ATTR_CMN_ACCTIME, to_timespec(*accessed));
+    if (count == 0 || setattrlist(path.c_str(), &attributes, values.data(), count * sizeof(timespec), 0) == 0)
+        return 0;
+    // A file system with no creation time to set takes the other ones below
+    if (errno != ENOTSUP && errno != EINVAL)
+        return errno;
+#else
     if (created) {
         if (const int error = set_creation_time(path, *created); error != 0)
             return error;
     }
+#endif
     if (!accessed && !modified)
         return 0;
     timespec times[2]{};
