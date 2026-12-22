@@ -367,15 +367,15 @@ SceUInt32 ctrl_peek_buttons(EmuEnvState &emuenv, int port) {
     return buttons;
 }
 
-int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, SceCtrlData2 *pData, SceUInt32 count, bool negative, bool is_peek, bool is_v2, bool from_ext) {
-    if (port > 1 && !emuenv.cfg.current_config.pstv_mode) {
-        const char *export_name = "sceCtrl*Buffer*";
-        return RET_ERROR(SCE_CTRL_ERROR_NO_DEVICE);
-    }
-
-    memset(pData, 0, sizeof(SceCtrlData2) * count);
-
+int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, Ptr<SceCtrlData2> data, SceUInt32 count, bool negative, bool is_peek, bool is_v2, bool from_ext) {
+    const char *export_name = "sceCtrl*Buffer*";
     CtrlState &state = emuenv.ctrl;
+    if (!data || port < 0 || port >= static_cast<int>(std::size(state.last_vcount)) || count == 0 || count > SCE_CTRL_MAX_SAMPLES)
+        return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
+    if (port > 1 && !emuenv.cfg.current_config.pstv_mode)
+        return RET_ERROR(SCE_CTRL_ERROR_NO_DEVICE);
+    if (!is_writable_addr_len(emuenv.mem, data.address(), count * sizeof(SceCtrlData2)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     int nb_returned_data = 1;
     if (is_peek) {
@@ -393,18 +393,21 @@ int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, SceCtrlData2
         state.last_vcount[port] = vblank_count;
     }
 
-    std::chrono::time_point<std::chrono::steady_clock> ts = std::chrono::steady_clock::now();
-    uint64_t timestamp = std::chrono::duration_cast<std::chrono::microseconds>(ts.time_since_epoch()).count();
-    pData->timeStamp = timestamp;
-    retrieve_ctrl_data(emuenv, port, is_v2, negative, from_ext, pData->buttons, pData->lx, pData->ly, pData->rx, pData->ry);
+    // The samples have the process time of the vblank they were taken at
+    SceCtrlData2 sample{};
+    sample.timeStamp = emuenv.display.last_vblank_time.load();
+    retrieve_ctrl_data(emuenv, port, is_v2, negative, from_ext, sample.buttons, sample.lx, sample.ly, sample.rx, sample.ry);
 
     // the pad is read when the app asks for it and keeps no history, so a higher vblank rate only adds copies of the same state
-    // update the timestamp, 1 vsync earlier for each copy (16 667 us at the native vblank rate)
+    // the oldest sample comes first, each one is 1 vsync older than the next (16 667 us at the native vblank rate)
     const uint64_t vblank_rate = std::max(1, emuenv.display.active_vblank_rate.load());
     const uint64_t vblank_period_us = (1000000ULL + vblank_rate / 2) / vblank_rate;
-    for (int i = 1; i < nb_returned_data; i++) {
-        memcpy(&pData[i], &pData[0], sizeof(SceCtrlData2));
-        pData[i].timeStamp -= i * vblank_period_us;
+    const uint64_t newest_time = sample.timeStamp;
+    auto *samples = data.get(emuenv.mem);
+    for (int i = 0; i < nb_returned_data; i++) {
+        const uint64_t age = (nb_returned_data - 1 - i) * vblank_period_us;
+        sample.timeStamp = newest_time > age ? newest_time - age : 0;
+        memcpy(&samples[i], &sample, sizeof(sample));
     }
 
     return nb_returned_data;

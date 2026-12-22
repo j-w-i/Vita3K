@@ -58,7 +58,8 @@ enum SceCtrlButtons : uint32_t {
 enum SceCtrlPadInputMode {
     SCE_CTRL_MODE_DIGITAL = 0,
     SCE_CTRL_MODE_ANALOG = 1,
-    SCE_CTRL_MODE_ANALOG_WIDE = 2
+    SCE_CTRL_MODE_ANALOG_WIDE = 2,
+    SCE_CTRL_MODE_MAX = 3 //!< The last mode the calls take, it has no name in the SDK
 };
 
 struct SceCtrlData {
@@ -94,6 +95,8 @@ struct SceCtrlData2 {
 };
 
 #define SCE_CTRL_MAX_WIRELESS_NUM 4
+// The samples a read or a peek takes at most
+#define SCE_CTRL_MAX_SAMPLES 64
 
 enum SceCtrlWirelessInfo {
     SCE_CTRL_WIRELESS_INFO_NOT_CONNECTED = 0,

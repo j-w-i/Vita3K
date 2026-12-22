@@ -57,6 +57,8 @@ struct DisplayState {
     std::unique_ptr<std::thread> vblank_thread;
     std::atomic<bool> abort{ false };
     std::atomic<std::uint64_t> vblank_count{ 0 };
+    // The process time of the last vblank, when the pad is sampled
+    std::atomic<std::uint64_t> last_vblank_time{ 0 };
     // The UID of the kernel's event pulsed at each vblank, which the display waits wait on and the
     // vblank start callbacks are registered to
     SceUID vblank_event = 0;

@@ -34,6 +34,8 @@ std::string to_debug_str<SceCtrlPadInputMode>(const MemState &mem, SceCtrlPadInp
         return "SCE_CTRL_MODE_ANALOG";
     case SCE_CTRL_MODE_ANALOG_WIDE:
         return "SCE_CTRL_MODE_ANALOG_WIDE";
+    case SCE_CTRL_MODE_MAX:
+        break;
     }
     return std::to_string(type);
 }
@@ -70,6 +72,8 @@ EXPORT(int, sceCtrlGetButtonIntercept) {
 
 EXPORT(int, sceCtrlGetControllerPortInfo, SceCtrlPortInfo *info) {
     TRACY_FUNC(sceCtrlGetControllerPortInfo, info);
+    if (!info)
+        return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
     info->port[0] = emuenv.cfg.current_config.pstv_mode ? SCE_CTRL_TYPE_VIRT : SCE_CTRL_TYPE_PHY;
     for (int i = 0; i < SCE_CTRL_MAX_WIRELESS_NUM; i++) {
         info->port[i + 1] = (emuenv.cfg.current_config.pstv_mode && !emuenv.ctrl.free_ports[i]) ? get_type_of_controller(emuenv.ctrl, i) : SCE_CTRL_TYPE_UNPAIRED;
@@ -102,6 +106,8 @@ EXPORT(int, sceCtrlGetSamplingModeExt, SceCtrlPadInputMode *mode) {
 
 EXPORT(int, sceCtrlGetWirelessControllerInfo, SceCtrlWirelessControllerInfo *pInfo) {
     TRACY_FUNC(sceCtrlGetWirelessControllerInfo, pInfo);
+    if (!pInfo)
+        return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
     memset(pInfo->connected, SCE_CTRL_WIRELESS_INFO_NOT_CONNECTED, sizeof(pInfo->connected));
     if (emuenv.cfg.current_config.pstv_mode) {
         CtrlState &state = emuenv.ctrl;
@@ -117,62 +123,62 @@ EXPORT(bool, sceCtrlIsMultiControllerSupported) {
     return emuenv.cfg.current_config.pstv_mode;
 }
 
-EXPORT(int, sceCtrlPeekBufferNegative, int port, SceCtrlData *pad_data, int count) {
+EXPORT(int, sceCtrlPeekBufferNegative, int port, Ptr<SceCtrlData> pad_data, int count) {
     TRACY_FUNC(sceCtrlPeekBufferNegative, port, pad_data, count);
-    return ctrl_get(thread_id, emuenv, port, reinterpret_cast<SceCtrlData2 *>(pad_data), count, true, true, false, false);
+    return ctrl_get(thread_id, emuenv, port, pad_data.cast<SceCtrlData2>(), count, true, true, false, false);
 }
 
-EXPORT(int, sceCtrlPeekBufferNegative2, int port, SceCtrlData2 *pad_data, int count) {
+EXPORT(int, sceCtrlPeekBufferNegative2, int port, Ptr<SceCtrlData2> pad_data, int count) {
     TRACY_FUNC(sceCtrlPeekBufferNegative2, port, pad_data, count);
     return ctrl_get(thread_id, emuenv, port, pad_data, count, true, true, true, false);
 }
 
-EXPORT(int, sceCtrlPeekBufferPositive, int port, SceCtrlData *pad_data, int count) {
+EXPORT(int, sceCtrlPeekBufferPositive, int port, Ptr<SceCtrlData> pad_data, int count) {
     TRACY_FUNC(sceCtrlPeekBufferPositive, port, pad_data, count);
-    return ctrl_get(thread_id, emuenv, port, reinterpret_cast<SceCtrlData2 *>(pad_data), count, false, true, false, false);
+    return ctrl_get(thread_id, emuenv, port, pad_data.cast<SceCtrlData2>(), count, false, true, false, false);
 }
 
-EXPORT(int, sceCtrlPeekBufferPositive2, int port, SceCtrlData2 *pad_data, int count) {
+EXPORT(int, sceCtrlPeekBufferPositive2, int port, Ptr<SceCtrlData2> pad_data, int count) {
     TRACY_FUNC(sceCtrlPeekBufferPositive2, port, pad_data, count);
     return ctrl_get(thread_id, emuenv, port, pad_data, count, false, true, true, false);
 }
 
-EXPORT(int, sceCtrlPeekBufferPositiveExt, int port, SceCtrlData *pad_data, int count) {
+EXPORT(int, sceCtrlPeekBufferPositiveExt, int port, Ptr<SceCtrlData> pad_data, int count) {
     TRACY_FUNC(sceCtrlPeekBufferPositiveExt, port, pad_data, count);
-    return ctrl_get(thread_id, emuenv, port, reinterpret_cast<SceCtrlData2 *>(pad_data), count, false, true, false, true);
+    return ctrl_get(thread_id, emuenv, port, pad_data.cast<SceCtrlData2>(), count, false, true, false, true);
 }
 
-EXPORT(int, sceCtrlPeekBufferPositiveExt2, int port, SceCtrlData2 *pad_data, int count) {
+EXPORT(int, sceCtrlPeekBufferPositiveExt2, int port, Ptr<SceCtrlData2> pad_data, int count) {
     TRACY_FUNC(sceCtrlPeekBufferPositiveExt2, port, pad_data, count);
     return ctrl_get(thread_id, emuenv, port, pad_data, count, false, true, true, true);
 }
 
-EXPORT(int, sceCtrlReadBufferNegative, int port, SceCtrlData *pad_data, int count) {
+EXPORT(int, sceCtrlReadBufferNegative, int port, Ptr<SceCtrlData> pad_data, int count) {
     TRACY_FUNC(sceCtrlReadBufferNegative, port, pad_data, count);
-    return ctrl_get(thread_id, emuenv, port, reinterpret_cast<SceCtrlData2 *>(pad_data), count, true, false, false, false);
+    return ctrl_get(thread_id, emuenv, port, pad_data.cast<SceCtrlData2>(), count, true, false, false, false);
 }
 
-EXPORT(int, sceCtrlReadBufferNegative2, int port, SceCtrlData2 *pad_data, int count) {
+EXPORT(int, sceCtrlReadBufferNegative2, int port, Ptr<SceCtrlData2> pad_data, int count) {
     TRACY_FUNC(sceCtrlReadBufferNegative2, port, pad_data, count);
     return ctrl_get(thread_id, emuenv, port, pad_data, count, true, false, true, false);
 }
 
-EXPORT(int, sceCtrlReadBufferPositive, int port, SceCtrlData *pad_data, int count) {
+EXPORT(int, sceCtrlReadBufferPositive, int port, Ptr<SceCtrlData> pad_data, int count) {
     TRACY_FUNC(sceCtrlReadBufferPositive, port, pad_data, count);
-    return ctrl_get(thread_id, emuenv, port, reinterpret_cast<SceCtrlData2 *>(pad_data), count, false, false, false, false);
+    return ctrl_get(thread_id, emuenv, port, pad_data.cast<SceCtrlData2>(), count, false, false, false, false);
 }
 
-EXPORT(int, sceCtrlReadBufferPositive2, int port, SceCtrlData2 *pad_data, int count) {
+EXPORT(int, sceCtrlReadBufferPositive2, int port, Ptr<SceCtrlData2> pad_data, int count) {
     TRACY_FUNC(sceCtrlReadBufferPositive2, port, pad_data, count);
     return ctrl_get(thread_id, emuenv, port, pad_data, count, false, false, true, false);
 }
 
-EXPORT(int, sceCtrlReadBufferPositiveExt, int port, SceCtrlData *pad_data, int count) {
+EXPORT(int, sceCtrlReadBufferPositiveExt, int port, Ptr<SceCtrlData> pad_data, int count) {
     TRACY_FUNC(sceCtrlReadBufferPositiveExt, port, pad_data, count);
-    return ctrl_get(thread_id, emuenv, port, reinterpret_cast<SceCtrlData2 *>(pad_data), count, false, false, false, true);
+    return ctrl_get(thread_id, emuenv, port, pad_data.cast<SceCtrlData2>(), count, false, false, false, true);
 }
 
-EXPORT(int, sceCtrlReadBufferPositiveExt2, int port, SceCtrlData2 *pad_data, int count) {
+EXPORT(int, sceCtrlReadBufferPositiveExt2, int port, Ptr<SceCtrlData2> pad_data, int count) {
     TRACY_FUNC(sceCtrlReadBufferPositiveExt2, port, pad_data, count);
     return ctrl_get(thread_id, emuenv, port, pad_data, count, false, false, true, true);
 }
@@ -192,6 +198,8 @@ EXPORT(int, sceCtrlSetActuator, int port, const SceCtrlActuator *pState) {
     if (!emuenv.cfg.current_config.pstv_mode) {
         return RET_ERROR(SCE_CTRL_ERROR_NOT_SUPPORTED);
     }
+    if (!pState)
+        return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
 
     CtrlState &state = emuenv.ctrl;
     for (const auto &controller : state.controllers) {
@@ -239,7 +247,7 @@ EXPORT(int, sceCtrlSetRapidFire) {
 EXPORT(int, sceCtrlSetSamplingMode, SceCtrlPadInputMode mode) {
     TRACY_FUNC(sceCtrlSetSamplingMode, mode);
     SceCtrlPadInputMode old = emuenv.ctrl.input_mode;
-    if (mode < SCE_CTRL_MODE_DIGITAL || mode > SCE_CTRL_MODE_ANALOG_WIDE) {
+    if (mode < SCE_CTRL_MODE_DIGITAL || mode > SCE_CTRL_MODE_MAX) {
         return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
     }
     emuenv.ctrl.input_mode = mode;
@@ -249,7 +257,7 @@ EXPORT(int, sceCtrlSetSamplingMode, SceCtrlPadInputMode mode) {
 EXPORT(int, sceCtrlSetSamplingModeExt, SceCtrlPadInputMode mode) {
     TRACY_FUNC(sceCtrlSetSamplingModeExt, mode);
     SceCtrlPadInputMode old = emuenv.ctrl.input_mode_ext;
-    if (mode < SCE_CTRL_MODE_DIGITAL || mode > SCE_CTRL_MODE_ANALOG_WIDE) {
+    if (mode < SCE_CTRL_MODE_DIGITAL || mode > SCE_CTRL_MODE_MAX) {
         return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
     }
     emuenv.ctrl.input_mode_ext = mode;

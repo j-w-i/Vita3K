@@ -80,6 +80,7 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
             bool has_frame = false;
             {
                 const std::lock_guard<std::mutex> guard_info(display.display_info_mutex);
+                display.last_vblank_time = emuenv.kernel.process_time();
                 ++display.vblank_count;
                 display.vcount_60hz = next_vcount;
 
@@ -188,6 +189,7 @@ void DisplayState::deinit(KernelState &kernel) {
     }
 
     vblank_count = 0;
+    last_vblank_time = 0;
     vcount_60hz = 0;
     last_setframe_vblank_count = 0;
 
