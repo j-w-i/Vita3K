@@ -1451,6 +1451,23 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         return static_cast<uint32_t>(mapped_memory_type);
     };
 
+    if (mem.use_page_table) {
+        // A block and the ones opened from it hold the same memory, which can only be in one buffer, so
+        // the second mapping uses the buffer of the first
+        if (uint8_t *const memory = external_memory_at(mem, address.address(), size)) {
+            const auto owner = std::ranges::find_if(mapped_memories, [&](const auto &entry) {
+                const MappedMemory &mapped = entry.second;
+                return mapped.external_memory && memory >= mapped.external_memory && memory < mapped.external_memory + mapped.external_size;
+            });
+            if (owner != mapped_memories.end()) {
+                const MappedMemory &mapped = owner->second;
+                const ptrdiff_t offset = memory - mapped.memory;
+                mapped_memories[address.address()] = { address.address(), BorrowedBuffer{}, mapped.buffer, size, mapped.buffer_address + offset, static_cast<uint32_t>(mapped.buffer_offset + offset), memory };
+                return true;
+            }
+        }
+    }
+
     switch (mapping_method) {
     case MappingMethod::NativeBuffer: {
 #ifdef __ANDROID__
@@ -1530,8 +1547,9 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         };
         const uintptr_t buffer_address = device.getBufferAddress(address_info);
 
-        add_external_mapping(mem, address.address(), size, reinterpret_cast<uint8_t *>(mapped_location));
-        mapped_memories[address.address()] = { address.address(), ExternalBuffer{ device_memory, buffer }, mapped_buffer, size, buffer_address };
+        uint8_t *const memory = reinterpret_cast<uint8_t *>(mapped_location);
+        add_external_mapping(mem, address.address(), size, memory);
+        mapped_memories[address.address()] = { address.address(), ExternalBuffer{ device_memory, buffer }, mapped_buffer, size, buffer_address, 0, memory, memory, size };
 #else
         LOG_CRITICAL("Native buffer is only supported on Android!\n");
 #endif
@@ -1561,8 +1579,9 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info) + buffer_offset;
         const vk::Buffer mapped_buffer = buffer.buffer;
 
-        add_external_mapping(mem, address.address(), size, static_cast<uint8_t *>(buffer.mapped_data));
-        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address, static_cast<uint32_t>(buffer_offset) };
+        uint8_t *const memory = static_cast<uint8_t *>(buffer.mapped_data);
+        add_external_mapping(mem, address.address(), size, memory);
+        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address, static_cast<uint32_t>(buffer_offset), memory, memory, size };
         break;
     }
 
@@ -1607,7 +1626,21 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             vk::MemoryAllocateFlagsInfo{
                 .flags = vk::MemoryAllocateFlagBits::eDeviceAddress }
         };
-        const vk::DeviceMemory device_memory = device.allocateMemory(alloc_info.get());
+        vk::DeviceMemory device_memory;
+        try {
+            device_memory = device.allocateMemory(alloc_info.get());
+        } catch (const vk::SystemError &e) {
+            // AMD's driver on Linux only takes private memory, not the one of a block that was opened with
+            // sceKernelOpenMemBlock. The GPU then sees what the memory holds now.
+            LOG_ERROR("The GPU can't use the memory at {} directly, later writes to it are not seen: {}", log_hex(address.address()), e.what());
+            vkutil::Buffer buffer(size + KiB(4));
+            buffer.init_buffer(mapped_memory_flags, vkutil::vma_mapped_alloc);
+            memcpy(buffer.mapped_data, host_address, size);
+            const vk::DeviceAddress buffer_address = device.getBufferAddress(vk::BufferDeviceAddressInfoKHR{ .buffer = buffer.buffer });
+            const vk::Buffer mapped_buffer = buffer.buffer;
+            mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
+            break;
+        }
 
         vk::StructureChain<vk::BufferCreateInfo, vk::ExternalMemoryBufferCreateInfoKHR> buffer_info{
             vk::BufferCreateInfo{
@@ -1662,10 +1695,29 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
     // we need to wait in case the buffer is being used
     device.waitIdle();
 
+    if (mem.use_page_table) {
+        // The buffer goes on with a mapping that borrows it
+        const auto borrower = std::ranges::find_if(mapped_memories, [&](const auto &entry) {
+            return entry.first != ite->first && entry.second.buffer == ite->second.buffer;
+        });
+        if (borrower != mapped_memories.end()) {
+            remove_protect(mem, address.address(), ite->second.size);
+            if (!std::holds_alternative<BorrowedBuffer>(ite->second.buffer_impl)) {
+                borrower->second.buffer_impl = std::move(ite->second.buffer_impl);
+                borrower->second.external_memory = ite->second.external_memory;
+                borrower->second.external_size = ite->second.external_size;
+            }
+            mapped_memories.erase(ite);
+            return;
+        }
+    }
+
     switch (mapping_method) {
     case MappingMethod::ExernalHost:
-        device.destroyBuffer(ite->second.buffer);
-        device.freeMemory(std::get<ExternalBuffer>(ite->second.buffer_impl).memory);
+        if (const auto *external = std::get_if<ExternalBuffer>(&ite->second.buffer_impl)) {
+            device.destroyBuffer(ite->second.buffer);
+            device.freeMemory(external->memory);
+        }
         break;
 
     case MappingMethod::DoubleBuffer:
@@ -1676,7 +1728,7 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
 
 #ifdef __ANDROID__
     case MappingMethod::NativeBuffer: {
-        remove_external_mapping(mem, address.cast<uint8_t>().get(mem), ite->second.size);
+        remove_external_mapping(mem, ite->second.external_memory, ite->second.external_size);
         device.destroyBuffer(ite->second.buffer);
         ExternalBuffer &buffer = std::get<ExternalBuffer>(ite->second.buffer_impl);
         device.freeMemory(buffer.memory);
@@ -1691,7 +1743,7 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
 #endif
 
     case MappingMethod::PageTable:
-        remove_external_mapping(mem, address.cast<uint8_t>().get(mem), ite->second.size);
+        remove_external_mapping(mem, ite->second.external_memory, ite->second.external_size);
         break;
 
     default:
