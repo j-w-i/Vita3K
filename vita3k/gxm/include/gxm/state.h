@@ -24,6 +24,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -31,6 +32,10 @@
 struct EmuEnvState;
 struct SceGxmContext;
 struct SceGxmRenderTarget;
+
+namespace renderer {
+struct CommandList;
+}
 
 struct SceGxmInitializeParams {
     uint32_t flags = 0;
@@ -128,7 +133,12 @@ struct GxmState {
     std::mutex sync_objects_mutex;
     std::unordered_set<SceGxmSyncObject *> sync_objects;
 
-    std::mutex callback_lock;
+    // Shared by the memory callbacks of deferred contexts that run, which don't wait for each other.
+    // The shutdown takes it to wait for all of them.
+    std::shared_mutex callback_lock;
+    // The command lists the deferred contexts hold, since the app only has a pointer to them
+    std::mutex command_lists_mutex;
+    std::unordered_set<const renderer::CommandList *> command_lists;
     std::unordered_map<SceGxmContext *, Address> immediate_contexts;
     Address last_immediate_context = 0;
     std::unordered_map<SceGxmContext *, Address> deferred_contexts;
@@ -138,6 +148,10 @@ struct GxmState {
         {
             const std::lock_guard<std::mutex> lock(sync_objects_mutex);
             sync_objects.clear();
+        }
+        {
+            const std::lock_guard<std::mutex> lock(command_lists_mutex);
+            command_lists.clear();
         }
 
         memory_mapped_regions.clear();

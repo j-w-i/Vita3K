@@ -89,7 +89,13 @@ enum class CommandOpcode : std::uint8_t {
     /**
      * Get the color surface at an address up to date in guest memory before the CPU reads it.
      */
-    SyncSurfaceForCpuRead
+    SyncSurfaceForCpuRead,
+
+    /**
+     * Run the commands of a list a deferred context recorded, then go on after this one.
+     * The list stays with the deferred context, so nothing in it is changed or freed.
+     */
+    ExecuteCommandList
 };
 
 enum CommandErrorCode {
@@ -123,6 +129,11 @@ struct CommandList {
     Command *last{ nullptr };
 
     Context *context; ///< The HLE context that try to execute this buffer.
+
+    // For a list of a deferred context: the last ExecuteCommandList of it, and the number of the
+    // command stream that one is in. Only the thread that records the immediate context uses them.
+    Command *executed_by{ nullptr };
+    std::uint64_t executed_in{ 0 };
 };
 
 struct CommandHelper {

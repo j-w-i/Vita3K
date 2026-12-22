@@ -36,6 +36,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <utility>
 
 #ifdef TRACY_ENABLE
 #include <tracy/Tracy.hpp>
@@ -140,11 +141,25 @@ static void process_batch(renderer::State &state, const FeatureState &features, 
         state.context = command_list.context;
 
     Command *cmd = command_list.first;
+    // The command to go on with after the list of a deferred context that runs now
+    Command *after_list = nullptr;
 
     // Take a batch, and execute it. Hope it's not too large
     do {
         if (cmd == nullptr) {
-            break;
+            if (after_list == nullptr)
+                break;
+            cmd = std::exchange(after_list, nullptr);
+        }
+
+        if (cmd->opcode == CommandOpcode::ExecuteCommandList) {
+            const auto *list = CommandHelper(cmd).pop<const CommandList *>();
+            Command *execute = cmd;
+            cmd = cmd->next;
+            if (list && list->first)
+                after_list = std::exchange(cmd, list->first);
+            command_list.context->free_func(execute);
+            continue;
         }
 
         if (state.has_pending_readbacks() && !can_run_before_readbacks(cmd->opcode))
