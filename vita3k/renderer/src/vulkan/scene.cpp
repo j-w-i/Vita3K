@@ -525,7 +525,8 @@ static void framebuffer_fetch_barrier(VKContext &context) {
         vk::DependencyFlagBits::eByRegion, barrier, {}, {});
 }
 
-static void draw_visible_sides(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
+// Returns false when the draw is dropped because its indices or vertices do not fit in their ring
+static bool draw_visible_sides(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
     Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config, int32_t base_vertex) {
     const SceGxmFragmentProgram &gxm_fragment_program = *context.record.fragment_program.get(mem);
 
@@ -598,7 +599,7 @@ static void draw_visible_sides(VKContext &context, SceGxmPrimitiveType type, Sce
         }
         context.vertex_uniform_storage_allocated = false;
         context.fragment_uniform_storage_allocated = false;
-        return;
+        return true;
     }
 
     // when we do multiple render pass for one scene (shader interlock or slow macroblock),
@@ -674,7 +675,7 @@ static void draw_visible_sides(VKContext &context, SceGxmPrimitiveType type, Sce
     if (context.current_pipeline == nullptr) {
         context.vertex_uniform_storage_allocated = false;
         context.fragment_uniform_storage_allocated = false;
-        return;
+        return true;
     }
 
     if (config.log_active_shaders) {
@@ -853,7 +854,7 @@ static void draw_visible_sides(VKContext &context, SceGxmPrimitiveType type, Sce
     if (!draw_fits || !bind_vertex_streams(context, mem, instance_count, max_index, min_index)) {
         context.vertex_uniform_storage_allocated = false;
         context.fragment_uniform_storage_allocated = false;
-        return;
+        return false;
     }
 
     if (ordered_fetch) {
@@ -878,6 +879,7 @@ static void draw_visible_sides(VKContext &context, SceGxmPrimitiveType type, Sce
 
     context.vertex_uniform_storage_allocated = false;
     context.fragment_uniform_storage_allocated = false;
+    return true;
 }
 
 void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
@@ -890,11 +892,17 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 
     // The side without fragment program still writes the depth and stencil, draw it first
     const bool front_disabled = record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
+    // Binding the streams consumes them. Each side uploads its own copy, as the first one can end up in a ring
+    // since replaced by a larger one, or start at another vertex when only one side expands its indices
+    const auto vertex_streams = record.vertex_streams;
     // SCE_GXM_CULL_CCW keeps the front faces, which are clockwise
     for (const bool draw_front : { front_disabled, !front_disabled }) {
         record.cull_mode = draw_front ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
         context.refresh_pipeline = true;
-        draw_visible_sides(context, type, format, indices, count, instance_count, mem, config, base_vertex);
+        record.vertex_streams = vertex_streams;
+        // a draw that does not fit is skipped as a whole
+        if (!draw_visible_sides(context, type, format, indices, count, instance_count, mem, config, base_vertex))
+            break;
     }
     record.cull_mode = SCE_GXM_CULL_NONE;
     context.refresh_pipeline = true;
