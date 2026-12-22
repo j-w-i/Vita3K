@@ -341,6 +341,26 @@ TEST(TextureFormat, vulkan_10_bit_formats_have_the_first_component_in_the_lower_
     EXPECT_EQ(vulkan::texture::translate_swizzle(SCE_GXM_TEXTURE_FORMAT_U2U10U10U10_ARGB).r, vk::ComponentSwizzle::eB);
 }
 
+TEST(TextureFormat, vulkan_10_bit_surfaces_are_synced_in_the_order_of_their_swizzle) {
+    constexpr uint32_t r = 0x155, g = 0x2C3, b = 0x07F, a = 2;
+    const std::pair<SceGxmColorFormat, uint32_t> formats[] = {
+        { SCE_GXM_COLOR_FORMAT_U2U10U10U10_ABGR, (a << 30) | (b << 20) | (g << 10) | r },
+        { SCE_GXM_COLOR_FORMAT_U2U10U10U10_ARGB, (a << 30) | (r << 20) | (g << 10) | b },
+        { SCE_GXM_COLOR_FORMAT_U10U10U10U2_RGBA, (r << 22) | (g << 12) | (b << 2) | a },
+        { SCE_GXM_COLOR_FORMAT_U10U10U10U2_BGRA, (b << 22) | (g << 12) | (r << 2) | a },
+    };
+    for (const auto &[format, expected] : formats) {
+        // what the image holds
+        std::array<uint32_t, 3> pixels;
+        pixels.fill((a << 30) | (b << 20) | (g << 10) | r);
+        const uint32_t untouched = pixels[2];
+        vulkan::color::repack_a2b10g10r10(pixels.data(), 2, vulkan::color::translate_swizzle(format));
+        EXPECT_EQ(pixels[0], expected) << std::hex << format;
+        EXPECT_EQ(pixels[1], expected) << std::hex << format;
+        EXPECT_EQ(pixels[2], untouched) << std::hex << format;
+    }
+}
+
 TEST(TextureFormat, vulkan_4_bit_swizzles_without_alpha) {
     // the same components as the format with an alpha, which reads as one
     const std::pair<SceGxmTextureFormat, SceGxmTextureFormat> formats[] = {

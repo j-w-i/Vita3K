@@ -43,6 +43,8 @@ namespace color {
 vk::Format translate_format(SceGxmColorBaseFormat base_format);
 vk::Format translate_surface_format(SceGxmColorBaseFormat base_format, bool support_native_rgba4, bool use_shader_interlock);
 vk::ComponentMapping translate_swizzle(SceGxmColorFormat format);
+// Moves the components of eA2B10G10R10UnormPack32 pixels to the place they have in a surface with this swizzle
+void repack_a2b10g10r10(uint32_t *pixels, uint32_t count, const vk::ComponentMapping &swizzle);
 } // namespace color
 
 namespace texture {

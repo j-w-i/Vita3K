@@ -483,8 +483,8 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
         return vk::Format::eR4G4B4A4UnormPack16;
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
-        // TODO: only ABGR or ARGB swizzle is supported with this format
         // the swizzles expect the first component in the lower bits, as in every unpacked format
+        // surfaces with another order than ABGR are repacked when they are synced, see repack_a2b10g10r10
         return vk::Format::eA2B10G10R10UnormPack32;
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
         // This format is not supported on modern GPUs, give something bigger
@@ -502,6 +502,35 @@ vk::Format translate_surface_format(SceGxmColorBaseFormat base_format, bool supp
         return vk::Format::eR8G8B8A8Unorm;
 
     return translate_format(base_format);
+}
+
+template <typename F>
+static void repack_pixels(uint32_t *pixels, const uint32_t count, const F &pack) {
+    for (uint32_t i = 0; i < count; i++) {
+        const uint32_t pixel = pixels[i];
+        pixels[i] = pack(pixel & 0x3FF, (pixel >> 10) & 0x3FF, (pixel >> 20) & 0x3FF, pixel >> 30);
+    }
+}
+
+void repack_a2b10g10r10(uint32_t *pixels, const uint32_t count, const vk::ComponentMapping &swizzle) {
+    // the red component is enough to tell the swizzles apart, see translate_swizzle4
+    switch (swizzle.r) {
+    case vk::ComponentSwizzle::eB:
+        // ARGB
+        repack_pixels(pixels, count, [](uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return (a << 30) | (r << 20) | (g << 10) | b; });
+        break;
+    case vk::ComponentSwizzle::eA:
+        // RGBA
+        repack_pixels(pixels, count, [](uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return (r << 22) | (g << 12) | (b << 2) | a; });
+        break;
+    case vk::ComponentSwizzle::eG:
+        // BGRA
+        repack_pixels(pixels, count, [](uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return (b << 22) | (g << 12) | (r << 2) | a; });
+        break;
+    default:
+        // ABGR, already in the right order
+        break;
+    }
 }
 } // namespace color
 

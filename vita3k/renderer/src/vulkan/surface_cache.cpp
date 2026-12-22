@@ -47,9 +47,8 @@ static bool format_support_surface_sync(SceGxmColorBaseFormat format) {
 static bool format_support_swizzle(SceGxmColorBaseFormat format) {
     // do we support something more than the identity swizzle
     // for now we do not support any texture whose component size
-    // are all not the same or not a multiple of a byte
+    // are all not the same or not a multiple of a byte, except U2U10U10U10
     return format != SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10
-        && format != SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10
         && format != SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4
         && format != SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5
         && format != SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9
@@ -1778,6 +1777,12 @@ void VKSurfaceCache::perform_post_surface_sync(const MemState &mem, ColorSurface
         int src_stride = pixel_stride * 4;
         int dst_stride = pixel_stride * 3;
         sws_scale(surface->sws_context, reinterpret_cast<const uint8_t *const *>(&surface->copy_buffer->mapped_data), &src_stride, 0, surface->original_height, &pixels, &dst_stride);
+        return;
+    }
+
+    if (surface->format == SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10) {
+        for (uint32_t y = 0; y < surface->original_height; y++)
+            color::repack_a2b10g10r10(reinterpret_cast<uint32_t *>(pixels) + static_cast<size_t>(y) * pixel_stride, surface->original_width, surface->swizzle);
         return;
     }
 
