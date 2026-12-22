@@ -169,7 +169,10 @@ SceInt32 ThreadState::make_memory() {
     stack = std::move(*new_stack);
     tls = std::move(*new_tls);
 
-    memset(Ptr<void>(stack->mapped_base()).get(mem), 0xcc, stack_size);
+    // Only here, so a later start finds what the earlier run left. The lowest word has a value of its own
+    // in each thread.
+    memset(Ptr<void>(stack->mapped_base()).get(mem), SCE_KERNEL_THREAD_STACK_FILL, stack_size);
+    *Ptr<uint32_t>(stack->mapped_base()).get(mem) = static_cast<uint32_t>(id) * 0x9E3779B1U;
     memset(Ptr<void>(tls->vbase).get(mem), 0, SCE_KERNEL_TLS_SIZE + kernel.tls_msize);
 
     tls_slot(TLS_THREAD_ID) = id;
@@ -670,12 +673,14 @@ void ThreadState::stop_for_holds(std::unique_lock<std::mutex> &lock) {
 
 int ThreadState::stack_free_size() const {
     const std::lock_guard<std::mutex> lock(thread_mutex);
-    // A dormant thread's whole stack is free, a started one's is free below its stack pointer
-    if (status == ThreadStatus::dormant)
-        return stack_size;
     if (!stack)
         return 0;
-    return static_cast<int>(cpu->get_sp() - stack->mapped_base());
+    // The kernel looks for the lowest word that was written, above the first one, which it uses itself. It
+    // multiplies the word's index by the size of a word twice.
+    const std::span words(Ptr<const uint32_t>(stack->mapped_base()).get(mem), stack_size / sizeof(uint32_t));
+    constexpr uint32_t fill = SCE_KERNEL_THREAD_STACK_FILL * 0x01010101U;
+    const auto used = std::ranges::find_if(words.subspan(1), [](uint32_t word) { return word != fill; });
+    return static_cast<int>((used - words.begin()) * sizeof(uint32_t) * sizeof(uint32_t));
 }
 
 ThreadState::HostWait::HostWait(ThreadState &thread)

@@ -57,6 +57,8 @@
 #define SCE_KERNEL_THREAD_ATTR_USER 0x80000000U
 #define SCE_KERNEL_THREAD_ATTR_NOUSE_VFP 0x01000000U
 #define SCE_KERNEL_THREAD_ATTR_VM 0x04000000U
+// The byte the kernel fills a new thread's stack with
+#define SCE_KERNEL_THREAD_STACK_FILL 0xFFU
 
 // The FPSCR a thread starts with: round to nearest, flush-to-zero and default NaN
 #define SCE_KERNEL_THREAD_INITIAL_FPSCR (arm::FPSCR_DN | arm::FPSCR_FZ)

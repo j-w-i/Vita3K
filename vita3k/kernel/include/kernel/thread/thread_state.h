@@ -169,7 +169,7 @@ public:
     ThreadStatus get_status() const;
     // The thread's info, as sceKernelGetThreadInfo reports it
     SceKernelThreadInfo info();
-    // The room left on the stack, all of it for a dormant thread
+    // What sceKernelGetThreadStackFreeSize returns, which counts the stack words never written
     int stack_free_size() const;
     // Takes the thread's kernel stack, stack and TLS from main memory and fills them, or takes nothing
     SceInt32 make_memory();
