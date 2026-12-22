@@ -137,10 +137,17 @@ static int ret_net_errno(EmuEnvState &emuenv, int thread_id, int ret) {
         return (_r < 0 ? RET_ERROR(_r) : _r);             \
     } while (0)
 
+// Gives up the core before a call on sock, unless the app asked that it doesn't wait. A poll of the
+// app then keeps its core, like on a Vita.
+static void release_core_if_blocking(const SocketPtr &sock, int flags) {
+    if (sock && !sock->sockopt_so_nbio && !(flags & SCE_NET_MSG_DONTWAIT))
+        ThreadState::release_core();
+}
+
 EXPORT(int, sceNetAccept, int sid, SceNetSockaddr *addr, unsigned int *addrlen) {
     TRACY_FUNC(sceNetAccept, sid, addr, addrlen);
-    ThreadState::release_core();
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
+    release_core_if_blocking(sock, 0);
     if (!sock)
         RET_NET_ERRNO(SCE_NET_ERROR_EBADF);
 
@@ -168,8 +175,8 @@ EXPORT(int, sceNetClearDnsCache) {
 
 EXPORT(int, sceNetConnect, int sid, const SceNetSockaddr *addr, unsigned int addrlen) {
     TRACY_FUNC(sceNetConnect, sid, addr, addrlen);
-    ThreadState::release_core();
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
+    release_core_if_blocking(sock, 0);
 
     RET_NET_ERRNO(sock ? sock->connect(addr, addrlen) : SCE_NET_ERROR_EBADF);
 }
@@ -256,10 +263,16 @@ EXPORT(int, sceNetEpollDestroy, int eid) {
 
 EXPORT(int, sceNetEpollWait, int eid, SceNetEpollEvent *events, int maxevents, int timeout) {
     TRACY_FUNC(sceNetEpollWait, eid, events, maxevents, timeout);
-    ThreadState::release_core();
     auto epoll = lock_and_find(eid, emuenv.net.epolls, emuenv.kernel.mutex);
-
-    RET_NET_ERRNO(epoll ? epoll->wait(events, maxevents, timeout) : SCE_NET_ERROR_EBADF);
+    if (!epoll)
+        RET_NET_ERRNO(SCE_NET_ERROR_EBADF);
+    // Only a wait that blocks gives up the core
+    int result = epoll->wait(events, maxevents, 0);
+    if (result == 0 && timeout != 0) {
+        ThreadState::release_core();
+        result = epoll->wait(events, maxevents, timeout);
+    }
+    RET_NET_ERRNO(result);
 }
 
 EXPORT(int, sceNetEpollWaitCB) {
@@ -494,16 +507,16 @@ EXPORT(SceUInt16, sceNetNtohs, SceUInt16 n) {
 
 EXPORT(int, sceNetRecv, int sid, void *buf, unsigned int len, int flags) {
     TRACY_FUNC(sceNetRecv, sid, buf, len, flags);
-    ThreadState::release_core();
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
+    release_core_if_blocking(sock, flags);
 
     RET_NET_ERRNO(sock ? sock->recv_packet(buf, len, flags, nullptr, 0) : SCE_NET_ERROR_EBADF);
 }
 
 EXPORT(int, sceNetRecvfrom, int sid, void *buf, unsigned int len, int flags, SceNetSockaddr *from, unsigned int *fromlen) {
     TRACY_FUNC(sceNetRecvfrom, sid, buf, len, flags, from, fromlen);
-    ThreadState::release_core();
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
+    release_core_if_blocking(sock, flags);
 
     RET_NET_ERRNO(sock ? sock->recv_packet(buf, len, flags, from, fromlen) : SCE_NET_ERROR_EBADF);
 }
@@ -561,17 +574,16 @@ EXPORT(int, sceNetResolverStartNtoa, int rid, const char *hostname, SceNetInAddr
 
 EXPORT(int, sceNetSend, int sid, const void *msg, unsigned int len, int flags) {
     TRACY_FUNC(sceNetSend, sid, msg, len, flags);
-    ThreadState::release_core();
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
+    release_core_if_blocking(sock, flags);
 
     RET_NET_ERRNO(sock ? sock->send_packet(msg, len, flags, nullptr, 0) : SCE_NET_ERROR_EBADF);
 }
 
 EXPORT(int, sceNetSendmsg, int sid, const SceNetMsghdr *msg, int flags) {
     TRACY_FUNC(sceNetSendmsg, sid, msg, flags);
-    ThreadState::release_core();
-
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
+    release_core_if_blocking(sock, flags);
     if (!sock)
         RET_NET_ERRNO(SCE_NET_ERROR_EBADF);
 
@@ -595,8 +607,8 @@ EXPORT(int, sceNetSendmsg, int sid, const SceNetMsghdr *msg, int flags) {
 
 EXPORT(int, sceNetSendto, int sid, const void *msg, unsigned int len, int flags, const SceNetSockaddr *to, unsigned int tolen) {
     TRACY_FUNC(sceNetSendto, sid, msg, len, flags, to, tolen);
-    ThreadState::release_core();
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
+    release_core_if_blocking(sock, flags);
     if (!sock)
         RET_NET_ERRNO(SCE_NET_ERROR_EBADF);
 

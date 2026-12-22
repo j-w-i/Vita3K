@@ -876,7 +876,6 @@ EXPORT(SceInt, sceHttpParseStatusLine, const char *statusLine, SceSize lineLen, 
 
 EXPORT(SceInt, sceHttpReadData, SceInt reqId, void *data, SceSize size) {
     TRACY_FUNC(sceHttpReadData, reqId, data, size);
-    ThreadState::release_core();
     if (!emuenv.http.inited)
         return RET_ERROR(SCE_HTTP_ERROR_BEFORE_INIT);
 
