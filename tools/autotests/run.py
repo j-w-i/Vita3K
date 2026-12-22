@@ -23,7 +23,8 @@ default one linked in if it has one. pytest can also run them directly, with its
   pytest tools/autotests --checkout ../vita-autotests --expectations tools/autotests/expectations.txt -n 4
 
 VITA3K is the Vita3K binary to run, always with --share-cores for the exact thread scheduler that the
-expected outcomes are for. VITA3K_ARGS adds options to every run, like "-B Vulkan", and TIMEOUT is the seconds a test may take, 60 by default. Exits with 0 when every test has the outcome
+expected outcomes are for. VITA3K_ARGS adds options to every run, like "-B Vulkan", and
+TIMEOUT is the seconds a test may take, 60 by default. Exits with 0 when every test has the outcome
 it is expected to have.
 """
 
