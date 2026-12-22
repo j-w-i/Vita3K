@@ -1822,10 +1822,6 @@ void VKState::move_memory(MemState &mem, const MemoryMove &request) {
             };
             update(context->curr_vert_ublock);
             update(context->curr_frag_ublock);
-            for (auto &[address, buffer] : context->visibility_buffers) {
-                if (address - base < size)
-                    std::tie(buffer.gpu_buffer, buffer.buffer_offset) = get_matching_mapping(Ptr<void>(address));
-            }
         }
     }
     for (const auto &[address, moved] : moved_uniforms)
