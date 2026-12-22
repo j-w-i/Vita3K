@@ -61,7 +61,7 @@ public:
             callbacks.at(nid)(*Ptr<SceNgsCallbackInfo>(cpu.get_reg(0)).get(mem));
             return CallResult{};
         };
-        ASSERT_TRUE(kernel.init(mem, call_import, true));
+        ASSERT_TRUE(kernel.init(mem, call_import, true, true));
         ASSERT_TRUE(ngs::init(ngs, mem));
         system = make_system();
 
