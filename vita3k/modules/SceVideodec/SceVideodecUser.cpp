@@ -203,6 +203,21 @@ static uint64_t timestamp(SceVideodecTimeStamp value) {
     return (static_cast<uint64_t>(value.upper) << 32) | value.lower;
 }
 
+static H264ColorMatrix color_matrix(SceCscCoefficient coefficient) {
+    switch (coefficient) {
+    case SCE_AVCDEC_CSC_COEFFICIENT_ITU601:
+        return H264ColorMatrix::BT601;
+    case SCE_AVCDEC_CSC_COEFFICIENT_ITU709:
+        return H264ColorMatrix::BT709;
+    case SCE_AVCDEC_CSC_COEFFICIENT_ITU601_FULL:
+        return H264ColorMatrix::BT601Full;
+    case SCE_AVCDEC_CSC_COEFFICIENT_ITU709_FULL:
+        return H264ColorMatrix::BT709Full;
+    default:
+        return H264ColorMatrix::Stream;
+    }
+}
+
 static int decode_to_picture_array(const MemState &mem, H264DecoderState &codec, const SceAvcdecAu *au, SceAvcdecArrayPicture &array) {
     array.numOfOutput = 0;
     if (au && timestamp(au->pts) == UINT64_MAX && timestamp(au->dts) != UINT64_MAX)
@@ -217,21 +232,33 @@ static int decode_to_picture_array(const MemState &mem, H264DecoderState &codec,
         return SCE_AVCDEC_ERROR_INVALID_POINTER;
     auto *pic = slot.get(mem);
     auto &frame = pic->frame;
-    if ((frame.pixelType & (SCE_AVCDEC_PIXEL_YUV420_RASTER | SCE_AVCDEC_PIXEL_YUV420_PACKED_RASTER)) == 0) {
-        LOG_ERROR_ONCE("Avcdec rgba output is not implemented");
-        array.numOfOutput = au ? 1 : 0;
-        return 0;
-    }
+    H264PixelFormat format;
+    if (frame.pixelType == SCE_AVCDEC_PIXEL_RGBA8888)
+        format = H264PixelFormat::RGBA;
+    else if (frame.pixelType == SCE_AVCDEC_PIXEL_BGRA8888)
+        format = H264PixelFormat::BGRA;
+    else if (frame.pixelType & SCE_AVCDEC_PIXEL_YUV420_RASTER)
+        format = H264PixelFormat::YUV420P;
+    else if (frame.pixelType & SCE_AVCDEC_PIXEL_YUV420_PACKED_RASTER)
+        format = H264PixelFormat::NV12;
+    else
+        return SCE_AVCDEC_ERROR_INVALID_PARAM;
+    const bool rgb = format == H264PixelFormat::RGBA || format == H264PixelFormat::BGRA;
 
     if (!frame.frameWidth || !frame.frameHeight || frame.frameWidth > frame.framePitch || frame.framePitch > 1920
         || frame.frameHeight > 1088 || (frame.framePitch & 1))
         return SCE_AVCDEC_ERROR_INVALID_PARAM;
-    const uint32_t capacity = frame.framePitch * frame.frameHeight * 3 / 2;
+    const uint32_t pixels = frame.framePitch * frame.frameHeight;
+    const uint32_t capacity = rgb ? pixels * 4 : pixels * 3 / 2;
     if (!is_valid_addr_len(mem, frame.pPicture[0].address(), capacity))
         return SCE_AVCDEC_ERROR_INVALID_POINTER;
 
-    const H264Output output{ frame.pPicture[0].cast<uint8_t>().get(mem), static_cast<int>(frame.frameWidth),
-        static_cast<int>(frame.frameHeight), static_cast<int>(frame.framePitch), (frame.pixelType & SCE_AVCDEC_PIXEL_YUV420_RASTER) != 0 };
+    H264Output output{ frame.pPicture[0].cast<uint8_t>().get(mem), static_cast<int>(frame.frameWidth),
+        static_cast<int>(frame.frameHeight), static_cast<int>(frame.framePitch), format };
+    if (rgb) {
+        output.matrix = color_matrix(frame.opt.rgba.cscCoefficient);
+        output.alpha = frame.opt.rgba.alpha;
+    }
     H264Picture picture;
     H264Result result;
     if (au) {

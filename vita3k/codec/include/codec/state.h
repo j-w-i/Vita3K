@@ -84,12 +84,31 @@ struct DecoderState {
     virtual ~DecoderState();
 };
 
+enum class H264PixelFormat {
+    YUV420P,
+    NV12,
+    RGBA,
+    BGRA,
+};
+
+// The matrix a picture is made RGB with, and if its luma goes from 0 to 255 or from 16 to 235
+enum class H264ColorMatrix {
+    Stream, // What the stream tells, BT.601 if it tells nothing
+    BT601,
+    BT709,
+    BT601Full,
+    BT709Full,
+};
+
 struct H264Output {
     uint8_t *data;
     int width;
     int height;
-    int pitch;
-    bool planar;
+    int pitch; // In pixels
+    H264PixelFormat format;
+    // Only for RGB pictures
+    H264ColorMatrix matrix = H264ColorMatrix::Stream;
+    uint8_t alpha = 255;
 };
 
 struct H264Picture {
