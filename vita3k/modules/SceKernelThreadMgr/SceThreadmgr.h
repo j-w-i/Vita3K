@@ -60,6 +60,7 @@ struct SceKernelEventNotifyOpt {
 };
 
 struct MsgPipeVector;
+struct SceKernelVmExceptionInfo;
 
 // The mode, result and timeout of a message pipe send or receive, packed in a struct by the user
 // wrappers of the vector calls. The try calls leave the timeout unused.
@@ -88,6 +89,8 @@ DECL_EXPORT(SceInt32, _sceKernelWaitEvent, SceUID event_id, SceUInt32 bit_patter
 DECL_EXPORT(SceInt32, _sceKernelWaitEventCB, SceUID event_id, SceUInt32 bit_pattern, Ptr<SceUInt32> result_pattern, Ptr<const SceKernelWaitEventOpt> opt);
 DECL_EXPORT(SceInt32, _sceKernelWaitEventFlag, SceUID evfId, SceUInt32 bitPattern, SceUInt32 waitMode, Ptr<const SceKernelWaitEventFlagOpt> opt);
 DECL_EXPORT(SceInt32, _sceKernelWaitEventFlagCB, SceUID evfId, SceUInt32 bitPattern, SceUInt32 waitMode, Ptr<const SceKernelWaitEventFlagOpt> opt);
+DECL_EXPORT(SceInt32, _sceKernelWaitException, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> info, Ptr<SceUInt32> timeout);
+DECL_EXPORT(SceInt32, _sceKernelWaitExceptionCB, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> info, Ptr<SceUInt32> timeout);
 DECL_EXPORT(SceInt32, _sceKernelWaitMultipleEvents, Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode, Ptr<const SceKernelWaitMultipleEventsOpt> opt);
 DECL_EXPORT(SceInt32, _sceKernelWaitMultipleEventsCB, Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode, Ptr<const SceKernelWaitMultipleEventsOpt> opt);
 

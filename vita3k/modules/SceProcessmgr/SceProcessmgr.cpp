@@ -26,6 +26,10 @@
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceProcessmgr);
 
+// The kernel exports these functions, so a call to one is a system call
+#undef EXPORT
+#define EXPORT SYSCALL_EXPORT
+
 template <>
 std::string to_debug_str<SceKernelPowerTickType>(const MemState &mem, SceKernelPowerTickType type) {
     switch (type) {
@@ -57,12 +61,10 @@ EXPORT(void, _sceKernelExitProcessForUser, SceInt32 status) {
     emuenv.kernel.request_process_exit(status);
 }
 
-// Writes 0 as the timer registers address, so libkernel reads the process time with the Core calls.
-// A future improvement is a page the guest can't read, whose read faults return the live timer.
 EXPORT(SceInt32, _sceKernelGetTimer5Reg, Ptr<Address> registers) {
     TRACY_FUNC(_sceKernelGetTimer5Reg, registers);
-    const Address none = 0;
-    if (!is_valid_addr_len(emuenv.mem, registers.address(), sizeof(none)) || !copy_to_guest(emuenv.mem, registers.address(), &none, sizeof(none)))
+    const Address address = emuenv.kernel.timer_registers.address;
+    if (!copy_to_guest(emuenv.mem, registers.address(), &address, sizeof(address)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return SCE_KERNEL_OK;
 }

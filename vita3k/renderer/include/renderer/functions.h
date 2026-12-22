@@ -108,6 +108,10 @@ bool is_renderer_thread();
 // While one exists on a thread, a CPU read of the memory of a color surface doesn't wait for the surface to
 // be synced, it only has it synced after the next scene. For a thread that reads guest memory while it holds
 // a lock the renderer thread needs, like the one of a notification wait, which would wait for the renderer.
+// Moves host memory between draws, and maps it again after that, so every draw finds its memory mapped.
+// Returns once that is done.
+void move_mapped_memory(State &state, MemoryMove request);
+
 struct NoCpuReadSync {
     NoCpuReadSync();
     ~NoCpuReadSync();

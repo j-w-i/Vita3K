@@ -23,6 +23,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct EmuEnvState;
@@ -81,6 +82,12 @@ struct GuestAppState {
     // The mount points that sceAppMgrUmount takes, with their colon
     std::mutex mounts_mutex;
     std::set<std::string, std::less<>> mounts;
+
+    // Notes that the app has the mount point, false when it had it already
+    bool add_mount(std::string_view mount_point) {
+        const std::lock_guard<std::mutex> lock(mounts_mutex);
+        return mounts.emplace(mount_point).second;
+    }
 
     void reset() {
         app_util_initialized = false;

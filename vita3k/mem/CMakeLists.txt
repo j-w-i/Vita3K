@@ -4,6 +4,7 @@ add_library(
 	include/mem/allocator.h
 	include/mem/atomic.h
 	include/mem/functions.h
+	include/mem/host_access.h
 	include/mem/mempool.h
 	include/mem/ptr.h
 	include/mem/state.h

@@ -18,14 +18,17 @@
 #include "SceNet.h"
 
 #include <kernel/state.h>
+#include <mem/host_access.h>
 
 #include <net/state.h>
 
 #include <util/lock_and_find.h>
 #include <util/net_utils.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <memory>
 #include <thread>
 
 #ifdef __APPLE__
@@ -488,18 +491,36 @@ EXPORT(SceUInt16, sceNetNtohs, SceUInt16 n) {
     return ntohs(n);
 }
 
+// Receives to guest memory. The host call doesn't wait for memory that is protected or on its way to
+// another place, and the data would be lost, so it goes through a buffer.
+static int recv_to_guest(Socket &sock, void *buf, unsigned int len, int flags, SceNetSockaddr *from, unsigned int *fromlen) {
+    const auto data = std::make_unique_for_overwrite<uint8_t[]>(len);
+    const int received = sock.recv_packet(data.get(), len, flags, from, fromlen);
+    if (received > 0 && !write_guest_at(static_cast<uint8_t *>(buf), data.get(), std::min(static_cast<unsigned int>(received), len)))
+        return SCE_NET_ERROR_EFAULT;
+    return received;
+}
+
+// Sends guest memory the same way
+static int send_from_guest(Socket &sock, const void *msg, unsigned int len, int flags, const SceNetSockaddr *to, unsigned int tolen) {
+    const auto data = std::make_unique_for_overwrite<uint8_t[]>(len);
+    if (len && !read_guest_at(data.get(), static_cast<const uint8_t *>(msg), len))
+        return SCE_NET_ERROR_EFAULT;
+    return sock.send_packet(data.get(), len, flags, to, tolen);
+}
+
 EXPORT(int, sceNetRecv, int sid, void *buf, unsigned int len, int flags) {
     TRACY_FUNC(sceNetRecv, sid, buf, len, flags);
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
 
-    RET_NET_ERRNO(sock ? sock->recv_packet(buf, len, flags, nullptr, 0) : SCE_NET_ERROR_EBADF);
+    RET_NET_ERRNO(sock ? recv_to_guest(*sock, buf, len, flags, nullptr, nullptr) : SCE_NET_ERROR_EBADF);
 }
 
 EXPORT(int, sceNetRecvfrom, int sid, void *buf, unsigned int len, int flags, SceNetSockaddr *from, unsigned int *fromlen) {
     TRACY_FUNC(sceNetRecvfrom, sid, buf, len, flags, from, fromlen);
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
 
-    RET_NET_ERRNO(sock ? sock->recv_packet(buf, len, flags, from, fromlen) : SCE_NET_ERROR_EBADF);
+    RET_NET_ERRNO(sock ? recv_to_guest(*sock, buf, len, flags, from, fromlen) : SCE_NET_ERROR_EBADF);
 }
 
 EXPORT(int, sceNetRecvmsg) {
@@ -555,7 +576,7 @@ EXPORT(int, sceNetSend, int sid, const void *msg, unsigned int len, int flags) {
     TRACY_FUNC(sceNetSend, sid, msg, len, flags);
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
 
-    RET_NET_ERRNO(sock ? sock->send_packet(msg, len, flags, nullptr, 0) : SCE_NET_ERROR_EBADF);
+    RET_NET_ERRNO(sock ? send_from_guest(*sock, msg, len, flags, nullptr, 0) : SCE_NET_ERROR_EBADF);
 }
 
 EXPORT(int, sceNetSendmsg, int sid, const SceNetMsghdr *msg, int flags) {
@@ -594,7 +615,7 @@ EXPORT(int, sceNetSendto, int sid, const void *msg, unsigned int len, int flags,
     if (!sock->sockopt_so_onesbcast && (to_in.sin_addr.s_addr == INADDR_BROADCAST))
         to_in.sin_addr.s_addr = emuenv.net.broadcastAddr;
 
-    RET_NET_ERRNO(sock->send_packet(msg, len, flags, (SceNetSockaddr *)&to_in, tolen));
+    RET_NET_ERRNO(send_from_guest(*sock, msg, len, flags, (SceNetSockaddr *)&to_in, tolen));
 }
 
 EXPORT(int, sceNetSetDnsInfo) {

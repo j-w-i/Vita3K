@@ -28,6 +28,10 @@
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceModulemgr);
 
+// The kernel exports these functions, so a call to one is a system call
+#undef EXPORT
+#define EXPORT SYSCALL_EXPORT
+
 // The size of the copy a module syscall makes of its path, with the terminator
 constexpr SceSize MODULE_PATH_SIZE = 0x400;
 
@@ -256,11 +260,20 @@ EXPORT(int, sceKernelGetModuleList, int flags, Ptr<SceUID> modids, Ptr<SceSize> 
     for (auto &[module_id, module] : emuenv.kernel.loaded_modules) {
         if (count == capacity)
             break;
+        // It goes right before the main module, when both fit
+        if (module_id == emuenv.kernel.libkernel_id)
+            continue;
         if (module->info.path == "app0:" + emuenv.self_path) {
             main_module_id = module_id;
             continue;
         }
         if (!copy_to_guest(emuenv.mem, modids.address() + count * sizeof(SceUID), &module_id, sizeof(module_id)))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        count++;
+    }
+    const SceUID libkernel_id = emuenv.kernel.libkernel_id;
+    if (count + (main_module_id != 0) < capacity) {
+        if (!copy_to_guest(emuenv.mem, modids.address() + count * sizeof(SceUID), &libkernel_id, sizeof(libkernel_id)))
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
         count++;
     }

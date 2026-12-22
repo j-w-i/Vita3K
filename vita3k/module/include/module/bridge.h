@@ -45,7 +45,14 @@ Arg read_bridged_arg(CPUState &cpu, const MemState &mem) {
 }
 
 // Creates a bridge function that reads arguments from the CPU state and calls the export function.
-template <auto ExportFn, typename Ret, typename... Args>
+// Who exports a function: a user module, whose code guest code calls, or the kernel, which it calls with a
+// system call
+enum class ExportedBy {
+    user,
+    kernel,
+};
+
+template <auto ExportFn, ExportedBy Exporter, typename Ret, typename... Args>
 ImportFn make_bridge(const char *name, Ret (*)(EmuEnvState &, SceUID, const char *, Args...)) {
     static const char *export_name = name;
     static constexpr auto layout = lay_out<typename BridgeTypes<Args>::ArmType...>();
@@ -60,9 +67,11 @@ ImportFn make_bridge(const char *name, Ret (*)(EmuEnvState &, SceUID, const char
         return [&]<size_t... Is>(std::index_sequence<Is...>) -> CallResult {
             if constexpr (std::is_void_v<Ret>) {
                 ExportFn(emuenv, thread_id, export_name, read_bridged_arg<arr[Is], vargs_state, Args>(cpu, emuenv.mem)...);
-                return {};
+                return { .syscall = Exporter == ExportedBy::kernel };
             } else {
-                return call_result(ExportFn(emuenv, thread_id, export_name, read_bridged_arg<arr[Is], vargs_state, Args>(cpu, emuenv.mem)...));
+                CallResult result = call_result(ExportFn(emuenv, thread_id, export_name, read_bridged_arg<arr[Is], vargs_state, Args>(cpu, emuenv.mem)...));
+                result.syscall = Exporter == ExportedBy::kernel;
+                return result;
             }
         }(std::index_sequence_for<Args...>{});
     };

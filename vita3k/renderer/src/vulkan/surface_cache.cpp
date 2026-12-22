@@ -18,6 +18,7 @@
 #include <renderer/vulkan/surface_cache.h>
 
 #include <gxm/functions.h>
+#include <mem/host_access.h>
 #include <renderer/functions.h>
 #include <renderer/vulkan/gxm_to_vulkan.h>
 #include <renderer/vulkan/state.h>
@@ -500,7 +501,41 @@ bool VKSurfaceCache::add_storage_to_rendered_surface() {
     return true;
 }
 
+// The address that shows the same memory as address and is in a surface of lookup, or address itself. size_of
+// gives the bytes of a surface.
+template <typename Lookup, typename SizeOf>
+static Address find_cached_view(const VKState &state, const Lookup &lookup, Address address, SizeOf size_of) {
+    const auto is_cached = [&](Address view) {
+        const auto next = lookup.upper_bound(view);
+        return next != lookup.begin() && view - std::prev(next)->first < size_of(*std::prev(next)->second);
+    };
+    if (is_cached(address))
+        return address;
+    for (const Address view : other_views(*state.mem, address)) {
+        // The surface may be written back, so the GPU must still have its memory
+        const auto mapped = state.mapped_memories.lower_bound(view);
+        const bool is_mapped = !state.features.enable_memory_mapping || (mapped != state.mapped_memories.end() && view - mapped->first < mapped->second.size);
+        if (is_mapped && is_cached(view))
+            return view;
+    }
+    return address;
+}
+
+Address VKSurfaceCache::color_view(Address address) const {
+    return find_cached_view(state, color_address_lookup, address, [](const ColorSurfaceCacheInfo &info) { return info.total_bytes; });
+}
+
+Address VKSurfaceCache::depth_view(Address address) const {
+    return find_cached_view(state, depth_address_lookup, address, [](const DepthStencilSurfaceCacheInfo &info) { return info.total_bytes; });
+}
+
+Address VKSurfaceCache::stencil_view(Address address) const {
+    // The stencil of a surface has 1 byte per sample
+    return find_cached_view(state, stencil_address_lookup, address, [](const DepthStencilSurfaceCacheInfo &info) { return info.stride_samples * info.memory_height; });
+}
+
 SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(MemState &mem, SceGxmColorSurface *color) {
+    color->data = Ptr<void>(color_view(color->data.address()));
     // Create the key to access the cache struct
     const uint32_t address = color->data.address();
 
@@ -674,7 +709,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
 std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_texture(const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only) {
     // Create the key to access the cache struct
-    const uint32_t address = (texture.data_addr << 2);
+    const uint32_t address = color_view(texture.data_addr << 2);
 
     const uint32_t original_width = gxm::get_width(texture);
     const uint32_t original_height = gxm::get_height(texture);
@@ -1073,6 +1108,10 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Sce
     if (target->multisample_mode == SCE_GXM_MULTISAMPLE_4X)
         memory_width *= 2;
 
+    if (depth_stencil->depth_data)
+        depth_stencil->depth_data = Ptr<void>(depth_view(depth_stencil->depth_data.address()));
+    if (depth_stencil->stencil_data)
+        depth_stencil->stencil_data = Ptr<void>(stencil_view(depth_stencil->stencil_data.address()));
     const bool is_stencil_only = depth_stencil->depth_data.address() == 0;
     DepthStencilSurfaceCacheInfo *cached_info = nullptr;
 
@@ -1225,7 +1264,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
     uint32_t height = static_cast<uint32_t>(memory_height * state.res_multiplier);
     uint32_t total_bytes = bytes_per_sample * stride_samples * memory_height;
 
-    const uint32_t address = texture.data_addr << 2;
+    uint32_t address = depth_view(texture.data_addr << 2);
     uint32_t surface_address = 0;
     DepthStencilSurfaceCacheInfo *found_info = nullptr;
 
@@ -1243,6 +1282,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
         }
     }
     if (!found_info && can_be_stencil) {
+        address = stencil_view(texture.data_addr << 2);
         // get the first stencil surface with an address lower or equal to address
         auto it = stencil_address_lookup.upper_bound(address);
         if (it != stencil_address_lookup.begin()) {
@@ -1512,7 +1552,7 @@ bool VKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
     }
 
     // for now, only look if the address matches exactly a color surface
-    auto it = color_address_lookup.find(source_address);
+    auto it = color_address_lookup.find(color_view(source_address));
     if (it == color_address_lookup.end())
         return false;
 
@@ -1808,6 +1848,7 @@ void VKSurfaceCache::destroy_associated_framebuffers(const VKRenderTarget *rende
 }
 
 vk::ImageView VKSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t pitch, Viewport &viewport) {
+    address = Ptr<const void>(color_view(address.address()));
     // get closest surface with an address below address
     auto ite = color_address_lookup.upper_bound(address.address());
     if (ite == color_address_lookup.begin()) {
@@ -1857,6 +1898,7 @@ vk::ImageView VKSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const 
 }
 
 std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch) {
+    address = Ptr<const void>(color_view(address.address()));
     // get closest surface with an address below address
     auto ite = color_address_lookup.upper_bound(address.address());
     if (ite == color_address_lookup.begin()) {
@@ -1924,11 +1966,11 @@ bool VKSurfaceCache::begin_depth_stencil_scene(const SceGxmDepthStencilSurface &
     const bool is_stencil_only = surface.depth_data.address() == 0;
     DepthStencilSurfaceCacheInfo *cached_info = nullptr;
     if (!is_stencil_only) {
-        auto it = depth_address_lookup.find(surface.depth_data.address());
+        auto it = depth_address_lookup.find(depth_view(surface.depth_data.address()));
         if (it != depth_address_lookup.end())
             cached_info = it->second;
     } else {
-        auto it = stencil_address_lookup.find(surface.stencil_data.address());
+        auto it = stencil_address_lookup.find(stencil_view(surface.stencil_data.address()));
         if (it != stencil_address_lookup.end())
             cached_info = it->second;
     }

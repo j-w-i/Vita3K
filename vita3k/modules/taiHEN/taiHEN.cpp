@@ -609,7 +609,7 @@ EXPORT(SceUID, taiHookFunctionOffsetForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
         }
 
         const auto &mod = mod_it->second->info;
-        if (segidx < 0 || segidx >= MODULE_INFO_NUM_SEGMENTS || mod.segments[segidx].memsz == 0) {
+        if (segidx < 0 || segidx >= MODULE_INFO_NUM_SEGMENTS || offset >= mod.segments[segidx].memsz) {
             return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
         }
 
@@ -660,8 +660,8 @@ EXPORT(int, taiGetModuleInfo, const char *module, Ptr<void> info) {
         const std::lock_guard<std::mutex> kernel_lock(emuenv.kernel.mutex);
         const auto &loaded_modules = emuenv.kernel.loaded_modules;
         for (const auto &[uid, mod] : loaded_modules) {
-            // A module being unloaded may have freed its segments already
-            if (mod->state != ModuleState::none && std::string(mod->info.module_name) == module) {
+            // A module being unloaded may have freed its segments already, and libkernel has no code of its own
+            if (mod->state != ModuleState::none && uid != emuenv.kernel.libkernel_id && std::string(mod->info.module_name) == module) {
                 const uint32_t mod_nid = mod->info_segment_address ? module_nid(emuenv.mem, *mod) : 0;
                 fill_info(uid, mod->info.module_name, mod_nid,
                     mod->info.segments[0].vaddr.address(),
@@ -830,7 +830,7 @@ EXPORT(SceUID, taiInjectDataForUser, Ptr<void> args) {
         }
 
         const auto &mod = mod_it->second->info;
-        if (segidx < 0 || segidx >= MODULE_INFO_NUM_SEGMENTS || mod.segments[segidx].memsz == 0) {
+        if (segidx < 0 || segidx >= MODULE_INFO_NUM_SEGMENTS || offset >= mod.segments[segidx].memsz) {
             return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
         }
 
@@ -1089,7 +1089,7 @@ EXPORT(SceUID, taiHookFunctionOffsetForKernel, SceUID pid, Ptr<uint32_t> p_hook,
         }
 
         const auto &mod = mod_it->second->info;
-        if (segidx < 0 || segidx >= MODULE_INFO_NUM_SEGMENTS || mod.segments[segidx].memsz == 0)
+        if (segidx < 0 || segidx >= MODULE_INFO_NUM_SEGMENTS || offset >= mod.segments[segidx].memsz)
             return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
 
         target_addr = mod.segments[segidx].vaddr.address() + offset;
@@ -1142,7 +1142,7 @@ EXPORT(SceUID, taiInjectDataForKernel, SceUID pid, SceUID modid, int segidx, uin
         }
 
         const auto &mod = mod_it->second->info;
-        if (segidx < 0 || segidx >= MODULE_INFO_NUM_SEGMENTS || mod.segments[segidx].memsz == 0)
+        if (segidx < 0 || segidx >= MODULE_INFO_NUM_SEGMENTS || offset >= mod.segments[segidx].memsz)
             return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
 
         dest_addr = mod.segments[segidx].vaddr.address() + offset;
@@ -1191,7 +1191,7 @@ EXPORT(int, module_get_offset, SceUID pid, SceUID modid, int segidx, uint32_t of
         }
 
         const auto &mod = mod_it->second->info;
-        if (segidx < 0 || segidx >= MODULE_INFO_NUM_SEGMENTS || mod.segments[segidx].memsz == 0) {
+        if (segidx < 0 || segidx >= MODULE_INFO_NUM_SEGMENTS || offset >= mod.segments[segidx].memsz) {
             return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
         }
 

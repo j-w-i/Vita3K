@@ -240,6 +240,10 @@ struct State {
         return true;
     }
     virtual void unmap_memory(MemState &mem, Ptr<void> address) {}
+    // move_mapped_memory on the renderer's thread
+    virtual void move_memory(MemState &mem, const MemoryMove &request) {
+        request.move();
+    }
 #ifdef __ANDROID__
     virtual bool support_custom_drivers() {
         return false;

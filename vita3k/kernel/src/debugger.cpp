@@ -43,6 +43,11 @@ void Debugger::remove_breakpoint(MemState &mem, uint32_t addr) {
     }
 }
 
+bool Debugger::takes_breakpoint(Address addr) {
+    const auto lock = std::lock_guard(mutex);
+    return attached || breakpoints.contains(addr);
+}
+
 Debugger::Debugger(KernelState &kernel)
     : parent(kernel) {
 }

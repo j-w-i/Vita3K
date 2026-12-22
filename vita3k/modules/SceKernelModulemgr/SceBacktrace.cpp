@@ -19,6 +19,10 @@
 #include <mem/functions.h>
 #include <module/module.h>
 
+// The kernel exports these functions, so a call to one is a system call
+#undef EXPORT
+#define EXPORT SYSCALL_EXPORT
+
 struct SceKernelBacktraceBlock {
     Ptr<SceUInt32> count;
     SceInt32 mode;

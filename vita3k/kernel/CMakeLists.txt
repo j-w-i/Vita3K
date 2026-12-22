@@ -14,6 +14,7 @@ set(SOURCE_LIST
 	include/kernel/callback.h
 	include/kernel/memory.h
 	include/kernel/multiple_events.h
+	include/kernel/vm_exception.h
 	src/kernel.cpp
 	src/thread.cpp
 	src/debugger.cpp
@@ -24,6 +25,7 @@ set(SOURCE_LIST
 	src/callback.cpp
 	src/memory.cpp
 	src/multiple_events.cpp
+	src/vm_exception.cpp
 )
 
 add_library(

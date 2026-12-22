@@ -17,9 +17,12 @@
 
 #pragma once
 
+#include <mem/util.h>
+
 #include <cassert>
 #include <cstdint>
 #include <functional>
+#include <utility>
 #include <vector>
 
 namespace renderer {
@@ -34,6 +37,13 @@ using CommandFreeFunc = std::function<void(Command *)>;
 struct Context;
 struct State;
 
+// Host memory that moves to other pages while the GPU has parts of it mapped
+struct MemoryMove {
+    // The base and the size of each mapping
+    std::vector<std::pair<Address, uint32_t>> mappings;
+    std::function<void()> move;
+};
+
 enum class CommandOpcode : std::uint8_t {
     // These two functions are sync, and taking pointer as parameter.
     CreateContext,
@@ -41,6 +51,7 @@ enum class CommandOpcode : std::uint8_t {
 
     MemoryMap,
     MemoryUnmap,
+    MemoryMove,
 
     /**
      * Do draw.

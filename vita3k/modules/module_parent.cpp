@@ -400,6 +400,9 @@ ModuleStatus stop_module(EmuEnvState &emuenv, KernelModule &module, SceSize args
         const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
         switch (module.state) {
         case ModuleState::resident:
+            // Every module needs libkernel
+            if (module.info.modid == emuenv.kernel.libkernel_id)
+                return std::unexpected(SCE_KERNEL_ERROR_MODULEMGR_IN_USE);
             break;
         case ModuleState::stopped:
             return std::unexpected(SCE_KERNEL_ERROR_MODULEMGR_STOPPED);

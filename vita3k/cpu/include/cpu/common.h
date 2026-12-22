@@ -25,6 +25,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
@@ -39,6 +40,26 @@ using CPUStatePtr = std::unique_ptr<CPUState>;
 
 inline constexpr std::size_t MAX_CORE_COUNT = 150;
 
+// Registers of a device, at an address with no memory
+struct DeviceRegisters {
+    Address address = 0;
+    uint32_t size = 0;
+    // Gives the 8 bytes at an offset that is a multiple of 8
+    std::function<uint64_t(uint32_t offset)> read;
+
+    bool contains(Address addr, uint32_t len) const { return addr >= address && static_cast<uint64_t>(addr) + len <= static_cast<uint64_t>(address) + size; }
+};
+
+// What a fault was
+enum class GuestFault : uint8_t {
+    none,
+    // An access of data that the memory doesn't allow, or that isn't aligned for its instruction
+    data_abort,
+    // A fetch from memory guest code may not run
+    prefetch_abort,
+    undefined_instruction,
+};
+
 // Why guest code stopped
 struct GuestExit {
     enum class Kind : uint8_t {
@@ -46,16 +67,19 @@ struct GuestExit {
         returned,
         // Guest code called an import, value is its NID
         import,
-        // A request_stop(), a breakpoint or a finished step
+        // A request_stop() or a finished step
         stopped,
-        // Guest code fetched from memory it may not run
+        // Guest code ran a BKPT, its own or the debugger's. The PC is at it.
+        breakpoint,
+        // Guest code faulted, value is the address a data abort accessed. With precise faults the PC
+        // is at the instruction and its registers are as before it, else it may be a bit further on.
         fault,
     };
     Kind kind;
     uint32_t value = 0;
-    // A breakpoint or a step that ran its instruction, so the debugger holds the thread. A stepped
-    // import has it too.
+    // A step that ran its instruction, so the debugger holds the thread. A stepped import has it too.
     bool debugger_stop = false;
+    GuestFault fault = GuestFault::none;
 };
 
 // An import's result, which the kernel writes to the registers when the call returns to guest code
@@ -65,6 +89,8 @@ struct CallResult {
     uint8_t count = 0;
     // A float result, in s0 with its bits in regs[0]
     bool in_s0 = false;
+    // The call was a system call, whose return overwrites the registers that a call doesn't keep
+    bool syscall = false;
 };
 
 struct CPUContext {

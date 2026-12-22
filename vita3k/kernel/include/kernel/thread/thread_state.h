@@ -142,6 +142,8 @@ public:
     // The thread's current wait, guarded by the lock of the object it waits on
     // What it asked for, which the wakers read. Only queueing the thread sets it.
     const WaitRequest &wait_request() const { return wait_state.request; }
+    // Whether the wait ends by a timeout
+    bool has_timeout() const { return wait_state.timeout_armed; }
 
     // Lifecycle
     // Starts a dormant thread at its entry, and its START handlers run first
@@ -173,7 +175,7 @@ public:
     ThreadStatus get_status() const;
     // The thread's info, as sceKernelGetThreadInfo reports it
     SceKernelThreadInfo info();
-    // The room left on the stack, all of it for a dormant thread
+    // What sceKernelGetThreadStackFreeSize returns, which counts the stack words never written
     int stack_free_size() const;
     // Takes the thread's kernel stack, stack and TLS from main memory and fills them, or takes nothing
     SceInt32 make_memory();
@@ -383,6 +385,12 @@ private:
     std::optional<uint32_t> run_callback(Address fn, std::initializer_list<uint32_t> args);
     // Ends the thread's run and returns whether it parks dormant for another start
     bool finish_run(std::unique_lock<std::mutex> &lock);
+    // Stops a VM thread for sceKernelWaitException after its guest code faulted, or ends the app. Without
+    // thread_mutex held.
+    void guest_fault(const GuestExit &exit);
+    // Ends a kernel call that was stopped in it or not: writes its result to the registers, with
+    // thread_mutex held or by the thread itself while nothing holds it
+    void finish_call(const CallResult &result);
     // Calls the guest's data abort handler with the abort context on the stack, without thread_mutex held
     void dispatch_abort(Address fault_addr);
     // Unlists cb and removes its UID, with thread_mutex held
@@ -461,6 +469,9 @@ private:
     // Whether the guest code of the level about to run last stopped right after a kernel call, which
     // a hold there reports. run_guest() sets it before the holds.
     bool stopped_after_kernel_call = false;
+    // A ForVM call wrote the registers of the kernel call the thread is in, which ends with some of them
+    // changed
+    bool vm_context_written = false;
 
     // The host's control, which the guest never sees
     // The debugger holds the thread, also after a breakpoint or a finished step

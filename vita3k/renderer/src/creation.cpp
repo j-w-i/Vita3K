@@ -182,6 +182,13 @@ COMMAND(handle_memory_unmap) {
     complete_command(renderer, helper, 0);
 }
 
+COMMAND(handle_memory_move) {
+    TRACY_FUNC_COMMANDS(handle_memory_move);
+    const std::unique_ptr<const MemoryMove> request(helper.pop<MemoryMove *>());
+    renderer.move_memory(mem, *request);
+    complete_command(renderer, helper, 0);
+}
+
 // Client
 bool create(std::unique_ptr<FragmentProgram> &fp, State &state, const SceGxmProgram &program, const SceGxmBlendInfo *blend, GXPPtrMap &gxp_ptr_map) {
     switch (state.current_backend) {

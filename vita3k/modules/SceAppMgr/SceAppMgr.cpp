@@ -17,6 +17,7 @@
 
 #include "SceAppMgr.h"
 
+#include <app/state.h>
 #include <io/device.h>
 #include <io/functions.h>
 #include <io/state.h>
@@ -564,6 +565,8 @@ EXPORT(SceInt32, _sceAppMgrMmsMount, SceInt32 id, Ptr<char> mount_point) {
 
     if (!copy_to_guest(emuenv.mem, mount_point.address(), point.data(), static_cast<uint32_t>(point.size() + 1)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    // sceAppMgrUmount takes it now
+    emuenv.app.guest.add_mount(point);
     return STUBBED("gives the path instead of a drive");
 }
 

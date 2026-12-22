@@ -166,6 +166,9 @@ struct VKState : public renderer::State {
 
     bool map_memory(MemState &mem, Ptr<void> address, uint32_t size) override;
     void unmap_memory(MemState &mem, Ptr<void> address) override;
+    void move_memory(MemState &mem, const MemoryMove &request) override;
+    // Imports host memory for the GPU to use directly, null when the driver can't
+    vk::DeviceMemory import_host_memory(void *host_address, size_t size);
     // return the matching buffer and offset for the memory location
     std::tuple<vk::Buffer, uint32_t> get_matching_mapping(const Ptr<void> address);
     // return the GPU buffer device address matching this one

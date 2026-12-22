@@ -35,6 +35,10 @@
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceThreadmgr);
 
+// The kernel exports these functions, so a call to one is a system call
+#undef EXPORT
+#define EXPORT SYSCALL_EXPORT
+
 // The start of an info syscall. The user library passes the size of the info in a block, and that
 // many bytes of the info are copied in before the UID is looked up. A NULL info copies nothing.
 template <typename T>
@@ -592,6 +596,8 @@ EXPORT(SceInt32, _sceKernelGetCallbackInfo, SceUID callbackId, Ptr<SceKernelCall
     if (const SceInt32 error = copy_info_in(emuenv.mem, pInfo, pOpt, info, size))
         return RET_ERROR(error);
     const SceInt32 result = copy_info_out(emuenv.mem, pInfo, info, size, callback_info(emuenv.kernel, callbackId, pInfo, info));
+    if (result == SCE_KERNEL_OK)
+        clear_current_d_regs({ 0, 1 });
     return result < 0 ? RET_ERROR(result) : result;
 }
 
@@ -900,6 +906,8 @@ EXPORT(SceInt32, _sceKernelGetSemaInfo, SceUID semaId, Ptr<SceKernelSemaInfo> pI
     if (const SceInt32 error = copy_info_in(emuenv.mem, pInfo, pOpt, info, size))
         return RET_ERROR(error);
     const SceInt32 result = copy_info_out(emuenv.mem, pInfo, info, size, sema_info(emuenv.kernel, semaId, pInfo, info));
+    if (result == SCE_KERNEL_OK)
+        clear_current_d_regs({ 0, 1 });
     return result < 0 ? RET_ERROR(result) : result;
 }
 
@@ -1070,6 +1078,8 @@ EXPORT(SceInt32, _sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadIn
         return RET_ERROR(error);
     // 0 is the calling thread
     const SceInt32 result = copy_info_out(emuenv.mem, pInfo, info, size, thread_info(emuenv.kernel, threadId ? threadId : thread_id, pInfo, info));
+    if (result == SCE_KERNEL_OK)
+        clear_current_d_regs({ 0, 1, 16 });
     return result < 0 ? RET_ERROR(result) : result;
 }
 
@@ -1692,14 +1702,46 @@ EXPORT(SceInt32, _sceKernelWaitEventFlagCB, SceUID evfId, SceUInt32 bitPattern, 
     return wait_event_flag_syscall(emuenv, export_name, thread_id, evfId, bitPattern, waitMode, opt, true);
 }
 
-EXPORT(int, _sceKernelWaitException) {
-    TRACY_FUNC(_sceKernelWaitException);
-    return UNIMPLEMENTED();
+// Waits for a VM thread to fault, on copies of the info and the timeout
+static SceInt32 wait_exception(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> user_info, Ptr<SceUInt32> timeout, bool callbacks) {
+    if (types & ~SCE_KERNEL_VM_EXCEPTION_MASK)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_TYPE);
+    SceKernelVmExceptionInfo info{};
+    if (user_info) {
+        if (!copy_from_guest(emuenv.mem, &info.size, user_info.address(), sizeof(info.size)))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        if (info.size > sizeof(info))
+            return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+        if (!copy_from_guest(emuenv.mem, &info, user_info.address(), info.size))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    }
+    SceUInt32 time_left;
+    if (!copy_timeout_in(emuenv.mem, timeout, time_left))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    VmExceptions::Record record;
+    const SceInt32 result = emuenv.kernel.vm_exceptions->wait(*emuenv.kernel.get_thread(thread_id), types, record, timeout ? &time_left : nullptr, callbacks);
+    if (result == SCE_KERNEL_OK && user_info) {
+        const SceSize size = info.size;
+        info.threadId = record.thread_id;
+        info.type = record.type;
+        if (record.type == SCE_KERNEL_VM_EXCEPTION_DATA_ABORT)
+            info.address = record.address;
+        if (!copy_to_guest(emuenv.mem, user_info.address(), &info, size))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    }
+    if (!copy_timeout_out(emuenv.mem, timeout, time_left))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(int, _sceKernelWaitExceptionCB) {
-    TRACY_FUNC(_sceKernelWaitExceptionCB);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, _sceKernelWaitException, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> info, Ptr<SceUInt32> timeout) {
+    TRACY_FUNC(_sceKernelWaitException, types, info, timeout);
+    return wait_exception(emuenv, export_name, thread_id, types, info, timeout, false);
+}
+
+EXPORT(SceInt32, _sceKernelWaitExceptionCB, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> info, Ptr<SceUInt32> timeout) {
+    TRACY_FUNC(_sceKernelWaitExceptionCB, types, info, timeout);
+    return wait_exception(emuenv, export_name, thread_id, types, info, timeout, true);
 }
 
 EXPORT(int, _sceKernelWaitLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<SceUInt32> timeout) {

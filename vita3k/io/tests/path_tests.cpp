@@ -21,12 +21,20 @@
 #include <io/host_names.h>
 #include <io/overlay.h>
 #include <io/state.h>
+#include <mem/functions.h>
+#include <mem/ptr.h>
+#include <mem/state.h>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <fstream>
+#include <memory>
 #include <random>
+#include <thread>
+#include <vector>
 
 // A directory of its own for a test, removed at its end
 class HostDirectory {
@@ -293,4 +301,66 @@ TEST(FiosOverlays, ResolvesWholeNamesInOnePass) {
     EXPECT_EQ(resolve("app0:/database", false), "app0:/database");
     EXPECT_EQ(resolve("app0:/data/save/1", true), "ux0:/save/1");
     EXPECT_EQ(resolve("app0:/data/save/1", false), "ux0:/patch/save/1");
+}
+
+// A file and guest memory for its bytes, some of which the renderer protects
+struct GuestTransferTest : testing::Test {
+    static constexpr uint32_t SIZE = KiB(256);
+    HostDirectory directory;
+    MemState mem;
+    Address buffer = 0;
+    std::unique_ptr<FileStats> file;
+
+    void SetUp() override {
+        ASSERT_TRUE(init(mem, false));
+        buffer = alloc(mem, SIZE, "buffer");
+        const fs::path path = directory.path / "file";
+        file = std::make_unique<FileStats>("ux0:file", "file", path, SCE_O_RDWR, FilePtr(fopen(path.string().c_str(), "w+b"), fclose));
+        ASSERT_TRUE(file->get_file_pointer());
+    }
+
+    void TearDown() override {
+        deinit_mem(mem);
+    }
+
+    uint8_t *host() {
+        return Ptr<uint8_t>(buffer).get(mem);
+    }
+
+    void protect(uint32_t offset, uint32_t size, MemPerm perm) {
+        add_protect(mem, buffer + offset, size, perm, [](Address, bool) { return true; });
+    }
+};
+
+TEST_F(GuestTransferTest, a_write_reads_protected_memory) {
+    std::fill_n(host(), SIZE, 0x5A);
+    protect(0x10000, 0x8000, MemPerm::None);
+    ASSERT_EQ(file->write_at(host(), SIZE, 0), SIZE);
+    std::vector<uint8_t> data(SIZE);
+    ASSERT_EQ(file->read_at(data.data(), SIZE, 0), SIZE);
+    EXPECT_EQ(data, std::vector<uint8_t>(SIZE, 0x5A));
+}
+
+TEST_F(GuestTransferTest, a_read_goes_on_when_its_memory_gets_protected) {
+    const std::vector<uint8_t> data(SIZE, 0xA5);
+    ASSERT_EQ(file->write_at(data.data(), SIZE, 0), SIZE);
+    std::atomic<bool> stop = false;
+    std::thread protector([&] {
+        while (!stop)
+            protect(0x8000, SIZE - 0x10000, MemPerm::ReadOnly);
+    });
+    for (int i = 0; i < 200; i++) {
+        std::fill_n(host(), SIZE, 0);
+        EXPECT_EQ(file->read_at(host(), SIZE, 0), SIZE);
+        EXPECT_TRUE(std::equal(data.begin(), data.end(), host()));
+    }
+    stop = true;
+    protector.join();
+}
+
+TEST_F(GuestTransferTest, a_transfer_with_unmapped_memory_fails) {
+    std::fill_n(host(), SIZE, 0x5A);
+    unmap_from_guest(mem, buffer + SIZE / 2, SIZE / 2);
+    EXPECT_EQ(file->write_at(host(), SIZE, 0), SIZE / 2);
+    EXPECT_EQ(file->write_at(host() + SIZE / 2, SIZE / 2, 0), -1);
 }
