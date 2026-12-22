@@ -35,6 +35,7 @@
 #include <io/types.h>
 #include <kernel/types.h>
 #include <mem/functions.h>
+#include <mem/host_access.h>
 #include <util/guest_mspace.h>
 #include <util/log.h>
 #include <util/tracy.h>
@@ -45,6 +46,7 @@
 #include <cstdlib>
 #include <span>
 #include <type_traits>
+#include <unordered_map>
 
 enum class TimerFlags : uint32_t {
     FIFO_THREAD = 0x00000000,
@@ -305,14 +307,32 @@ EXPORT(int, sceClibMemsetChk) {
 // The calls on every space take turns, as no call lasts long
 static std::mutex mspace_mutex;
 
+// A space whose whole memory was checked, which takes long for a big one, with mspace_mutex
+struct CheckedMspace {
+    uint32_t capacity;
+    // The guest_access_version() from before the check
+    uint64_t version;
+};
+static std::unordered_map<Address, CheckedMspace> checked_mspaces;
+
 // The space at an address, with its whole memory checked, or an empty optional for none
 static std::optional<GuestMspace> get_mspace(const MemState &mem, Ptr<void> space, const char *export_name) {
     const Address address = space.address();
     if (address && address % GuestMspace::ALIGNMENT == 0 && is_writable_addr_len(mem, address, GuestMspace::OVERHEAD)) {
+        const uint64_t version = guest_access_version();
         GuestMspace mspace(space.cast<uint8_t>().get(mem), address);
-        if (mspace.valid() && is_writable_addr_len(mem, address, mspace.stats().capacity))
-            return mspace;
+        if (mspace.valid()) {
+            const uint32_t capacity = mspace.stats().capacity;
+            const auto checked = checked_mspaces.find(address);
+            if (checked != checked_mspaces.end() && checked->second.capacity == capacity && checked->second.version == version)
+                return mspace;
+            if (is_writable_addr_len(mem, address, capacity)) {
+                checked_mspaces.insert_or_assign(address, CheckedMspace{ capacity, version });
+                return mspace;
+            }
+        }
     }
+    checked_mspaces.erase(address);
     LOG_ERROR("{}: there is no memory space at {}", export_name, log_hex(address));
     return std::nullopt;
 }
@@ -361,6 +381,7 @@ EXPORT(void, sceClibMspaceDestroy, Ptr<void> space) {
     const std::lock_guard<std::mutex> guard(mspace_mutex);
     if (auto mspace = get_mspace(emuenv.mem, space, export_name))
         mspace->destroy();
+    checked_mspaces.erase(space.address());
 }
 
 EXPORT(void, sceClibMspaceFree, Ptr<void> space, Ptr<void> address) {
