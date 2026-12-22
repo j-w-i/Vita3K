@@ -27,6 +27,8 @@ class Callback final : public WithClass<Callback, KernelObject> {
 public:
     static constexpr UidClass uid_class = UidClass::callback;
 
+    SceSize memory_size() const override { return 128; }
+
 private:
     friend class Ref<Callback>;
 
@@ -71,6 +73,8 @@ using CallbackRef = Ref<Callback>;
 class ThreadEventHandler final : public WithClass<ThreadEventHandler, KernelObject> {
 public:
     static constexpr UidClass uid_class = UidClass::thread_event;
+
+    SceSize memory_size() const override { return 128; }
 
 private:
     friend class Ref<ThreadEventHandler>;

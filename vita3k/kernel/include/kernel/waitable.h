@@ -34,6 +34,7 @@ public:
     SceUInt32 attr;
 
     bool is_openable() const override { return openable; }
+    SceSize memory_size() const override { return 128; }
     // Locks the object, marks it deleted and runs end_waits()
     void on_delete(SceUID deleter) final;
     // Runs step on a change to the wait of thread, queued here, with the object locked and the

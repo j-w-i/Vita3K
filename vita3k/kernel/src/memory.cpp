@@ -615,7 +615,9 @@ SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &stat
         // The app's UID goes even when a lock ref keeps the block
         (*block)->uid = 0;
         if ((*block)->lock_ref) {
-            // It stays, but the blocks opened from it lose its pages
+            // It stays with its name, but the blocks opened from it lose its pages
+            if ((*block)->is_openable())
+                kernel.objects.keep_name((*block)->name);
             if (is_listed(state, **block))
                 end_opened_blocks(mem, **block);
             return SCE_KERNEL_ERROR_BLOCK_IN_USE;
@@ -645,7 +647,9 @@ SceSize free_size(const SysmemState &state, PhyMemPart part) {
     default:
         break;
     }
-    const SceSize used = state.part_used[static_cast<size_t>(part)];
+    SceSize used = state.part_used[static_cast<size_t>(part)];
+    if (part == PhyMemPart::Game && state.objects)
+        used += state.objects->memory_used();
     return used < size ? size - used : 0;
 }
 

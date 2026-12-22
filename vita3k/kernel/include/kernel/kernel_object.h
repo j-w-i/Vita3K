@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <kernel/object_memory.h>
 #include <kernel/types.h>
 #include <util/ref.h>
 
@@ -28,8 +29,10 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 // Thread manager object classes, with the values sceKernelGetThreadmgrUIDClass reports
 enum class UidClass : SceUInt32 {
@@ -85,6 +88,8 @@ public:
     UidClass get_uid_class() const { return get_class().uid_class; }
     // Whether open calls find the object by its name.
     virtual bool is_openable() const { return false; }
+    // The bytes of main memory the app pays for the object, besides the ones for its UIDs
+    virtual SceSize memory_size() const { return 0; }
     // Run when a delete call by the thread deleter is about to take the creating UID, or a close
     // call by the thread closer an opened one, before on_delete() if that is the last UID. One that
     // returns false refuses the call, and the UID stays.
@@ -165,14 +170,16 @@ constexpr SceUInt32 UID_ATTR_OPENED = 0x00080000;
 class KernelObjects {
 public:
     // Adds obj under uid and returns uid. An openable object with the name of an openable one that is
-    // here isn't added, and gets DUPLICATE_NAME.
+    // here, or with a name that was kept, isn't added, and gets DUPLICATE_NAME.
     SceUID add(Ref<KernelObject> obj, SceUID uid) {
         assert(uid > 0);
         const std::lock_guard<std::mutex> lock(mutex);
-        if (obj->is_openable() && find_openable_locked(obj->name))
+        if (obj->is_openable() && (find_openable_locked(obj->name) || std::ranges::contains(kept_names, std::string_view(obj->name))))
             return SCE_KERNEL_ERROR_DUPLICATE_NAME;
         obj->uid = uid;
         ++obj->handles;
+        memory.take(obj->memory_size());
+        memory.take(ObjectMemory::UID_SIZE);
         objects.emplace(uid, Entry{ std::move(obj) });
         return uid;
     }
@@ -209,6 +216,7 @@ public:
         if (find_openable_locked(obj->name) != obj)
             return 0;
         ++obj->handles;
+        memory.take(ObjectMemory::UID_SIZE);
         objects.emplace(uid, Entry{ obj, UID_ATTR_OPENED });
         return uid;
     }
@@ -256,8 +264,13 @@ public:
         const auto it = objects.find(uid);
         if (it == objects.end())
             return;
-        --it->second.object->handles;
-        objects.erase(it);
+        end_uid_locked(it);
+    }
+
+    // Keeps a name taken for good, for an openable object that outlives its last UID
+    void keep_name(std::string_view name) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        kept_names.emplace_back(name);
     }
 
     // Calls fn on every T, in UID order. The table isn't locked while fn runs, so fn can meet a T
@@ -273,7 +286,12 @@ public:
     void clear() {
         const std::lock_guard<std::mutex> lock(mutex);
         objects.clear();
+        kept_names.clear();
+        memory.clear();
     }
+
+    // The bytes of main memory the objects and their UIDs take
+    SceSize memory_used() const { return memory.bytes(); }
 
     // Set for an app built for system software below 3.10, whose delete and close take any UID
     bool any_uid_kind = false;
@@ -296,6 +314,18 @@ private:
                 return entry.object;
         }
         return nullptr;
+    }
+
+    // Takes the UID out of the table and returns whether it was the last one of its object, with the
+    // mutex held
+    bool end_uid_locked(Map::const_iterator it) {
+        const Ref<KernelObject> object = it->second.object;
+        objects.erase(it);
+        memory.give_back(ObjectMemory::UID_SIZE);
+        const bool last = --object->handles == 0;
+        if (last)
+            memory.give_back(object->memory_size());
+        return last;
     }
 
     // Whether it is the UID its object is met at, so an object with many UIDs is met once. That is
@@ -354,8 +384,7 @@ private:
                 it->second.ending = false;
                 return false;
             }
-            objects.erase(it);
-            last = --obj->handles == 0;
+            last = end_uid_locked(it);
         }
         if (last)
             obj->on_delete(ender);
@@ -365,4 +394,7 @@ private:
     // Held for one step on the table only, so it can be taken under any other kernel lock
     mutable std::mutex mutex;
     Map objects;
+    // The names keep_name() was given
+    std::vector<std::string> kept_names;
+    ObjectMemory memory;
 };

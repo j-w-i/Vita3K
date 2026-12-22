@@ -316,6 +316,8 @@ struct SysmemState {
     std::array<SceSize, static_cast<size_t>(PhyMemPart::Count)> part_used{};
     // The bytes of the app's Game part
     SceSize game_size = GAME_PART_SIZE;
+    // The app's kernel objects, whose pages are in the Game part too
+    const KernelObjects *objects = nullptr;
     // The GameCdram units the blocks hold
     std::bitset<GAME_CDRAM_UNITS> game_cdram_units;
 

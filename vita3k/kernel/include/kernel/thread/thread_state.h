@@ -104,6 +104,8 @@ struct ThreadState final : public WithClass<ThreadState, Waitable> {
 public:
     static constexpr UidClass uid_class = UidClass::thread;
 
+    SceSize memory_size() const override { return 512; }
+
 private:
     friend class Ref<ThreadState>;
 

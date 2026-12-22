@@ -276,10 +276,11 @@ EXPORT(int, sceKernelFreeMemBlockForVM, SceUID uid) {
 
 EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
     TRACY_FUNC(sceKernelGetFreeMemorySize, out);
-    // An info the app can't write all of is refused as an argument
-    if (!is_writable_addr_len(emuenv.mem, out.address(), sizeof(SceKernelFreeMemorySizeInfo)))
+    // An info the app can't read all of is refused as an argument
+    SceSize size = 0;
+    if (!is_valid_addr_len(emuenv.mem, out.address(), sizeof(SceKernelFreeMemorySizeInfo)) || !copy_from_guest(emuenv.mem, &size, out.address(), sizeof(size)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-    if (out.get(emuenv.mem)->size != sizeof(SceKernelFreeMemorySizeInfo))
+    if (size != sizeof(SceKernelFreeMemorySizeInfo))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     SceKernelFreeMemorySizeInfo info{};
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
@@ -291,7 +292,8 @@ EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
         info.size_phycont = free_size(*state, PhyMemPart::PhyCont) & ~(MiB(1) - 1);
     }
     // The caller's size word stays as it is
-    copy_to_guest(emuenv.mem, out.address() + sizeof(SceSize), reinterpret_cast<const uint8_t *>(&info) + sizeof(SceSize), sizeof(info) - sizeof(SceSize));
+    if (!copy_to_guest(emuenv.mem, out.address() + sizeof(SceSize), reinterpret_cast<const uint8_t *>(&info) + sizeof(SceSize), sizeof(info) - sizeof(SceSize)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     return 0;
 }
@@ -399,6 +401,7 @@ void init_app_memory(EmuEnvState &emuenv) {
     {
         const std::lock_guard<std::mutex> guard(state->mutex);
         state->game_size = GAME_PART_SIZE + game_growth(emuenv);
+        state->objects = &emuenv.kernel.objects;
     }
 
     for (const auto &[name, file] : fonts) {
