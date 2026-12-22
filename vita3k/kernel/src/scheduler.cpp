@@ -465,7 +465,8 @@ bool Scheduler::revoke(SchedThread &thread) {
 }
 
 void Scheduler::ask_to_yield(SchedThread &thread, bool interrupt) {
-    thread.interrupted = interrupt;
+    // An interrupt that asked before still counts
+    thread.interrupted = interrupt || (thread.yield_asked.load(std::memory_order_relaxed) && thread.interrupted);
     // Its host thread hasn't run since it got the core, so it can lose it right here
     if (revoke(thread)) {
         preempt(thread);
@@ -540,8 +541,9 @@ void Scheduler::send_away(SchedThread &thread) {
     vacate(thread);
     thread.state = SchedThread::State::away;
     thread.yield_asked.store(true);
-    // Guest code whose memory access waits for the renderer goes on after it otherwise
-    if (thread.cpu && thread.guest_switches.load(std::memory_order_relaxed) % 2 != 0)
+    // Guest code whose memory access waits for the renderer goes on after it otherwise. Another thread
+    // may be about to enter its guest code, which the watchdog can't see, so it always gets the stop.
+    if (thread.cpu && (&thread != calling_thread || thread.guest_switches.load(std::memory_order_relaxed) % 2 != 0))
         thread.cpu->request_stop();
     dispatch(core);
 }
