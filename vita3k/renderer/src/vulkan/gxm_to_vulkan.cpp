@@ -484,7 +484,8 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
         return vk::Format::eR4G4B4A4UnormPack16;
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
         // TODO: only ABGR or ARGB swizzle is supported with this format
-        return vk::Format::eA2R10G10B10UnormPack32;
+        // the swizzles expect the first component in the lower bits, as in every unpacked format
+        return vk::Format::eA2B10G10R10UnormPack32;
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
         // This format is not supported on modern GPUs, give something bigger
         return vk::Format::eR16G16B16A16Sfloat;
@@ -622,6 +623,14 @@ static vk::ComponentMapping translate_swizzle4_abgr(SceGxmTextureSwizzle4Mode mo
         return swizzle_rgba;
     case SCE_GXM_TEXTURE_SWIZZLE4_BGRA:
         return swizzle_bgra;
+    case SCE_GXM_TEXTURE_SWIZZLE4_1BGR:
+        return swizzle_abg1;
+    case SCE_GXM_TEXTURE_SWIZZLE4_1RGB:
+        return swizzle_gba1;
+    case SCE_GXM_TEXTURE_SWIZZLE4_RGB1:
+        return swizzle_rgb1;
+    case SCE_GXM_TEXTURE_SWIZZLE4_BGR1:
+        return swizzle_bgr1;
     default:
         LOG_ERROR("Unknown swizzle mode {}", log_hex(mode));
         return {};
@@ -721,6 +730,8 @@ vk::ComponentMapping translate_swizzle(SceGxmTextureFormat format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
     case SCE_GXM_TEXTURE_BASE_FORMAT_ETC1:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
         return translate_swizzle3(static_cast<SceGxmTextureSwizzle3Mode>(swizzle));
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
@@ -847,9 +858,11 @@ vk::Format translate_format(SceGxmTextureBaseFormat base_format) {
         return vk::Format::eA1R5G5B5UnormPack16;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
         // TODO: same as for the color format
-        return vk::Format::eA2R10G10B10UnormPack32;
+        return vk::Format::eA2B10G10R10UnormPack32;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
-        // not supported by modern GPUs
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
+        // not supported by modern GPUs, the texture cache converts them
         return vk::Format::eR16G16B16A16Sfloat;
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_UBC1:
