@@ -48,6 +48,7 @@ if(NOT ANDROID)
 		tests/msgpipe_requests_tests.cpp
 		tests/object_limits_tests.cpp
 		tests/scheduler_tests.cpp
+		tests/thread_pause_tests.cpp
 	)
 
 	target_link_libraries(kernel-tests PRIVATE kernel googletest)

@@ -799,16 +799,20 @@ void ThreadState::stop_for_holds(std::unique_lock<std::mutex> &lock) {
     if (in_call)
         vfp_area.save(cpu->get_context());
     parked = true;
+    // Whether a hold took the thread off its core. A pause doesn't, so a thread that gave its core up in its
+    // call still has none after it, and only queues for one in yield_core().
+    bool left_core = false;
     do {
         if (!off_queue && held_off_core()) {
             kernel.scheduler.leave(sched, in_call || debugger_hold ? Scheduler::Leave::call_end : Scheduler::Leave::interrupt);
             off_queue = true;
+            left_core = true;
         }
         cv.notify_all();
         // The holds can change while the thread waits
         cv.wait(lock, [&] { return !held() || (!off_queue && held_off_core()); });
         // Whoever ended the hold queued the thread again
-        if (!held())
+        if (!held() && std::exchange(left_core, false))
             take_core(lock);
     } while (held());
     parked = false;
