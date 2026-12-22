@@ -214,13 +214,15 @@ EXPORT(int, sceJpegDecodeMJpeg, const unsigned char *pJpeg, SceSize isize, uint8
     TRACY_FUNC(sceJpegDecodeMJpeg, pJpeg, isize, pRGBA, osize, decodeMode, pTempBuffer, tempBufferSize, pCoefBuffer, coefBufferSize);
 
     const auto state = emuenv.kernel.obj_store.get<MJpegState>();
-    std::lock_guard<std::mutex> guard(state->decoderMutex);
+    const auto guard = ThreadState::lock_releasing_core(state->decoderMutex);
     configure_decoder(state, decodeMode);
 
     // the yuv data will always be smaller than the rgba data, so osize is an upper bound
     std::vector<uint8_t> temporary(osize);
     DecoderSize size = {};
 
+    // The Vita's JPEG hardware decodes while the thread waits
+    ThreadState::release_core();
     state->decoder->send(pJpeg, isize);
     state->decoder->receive(temporary.data(), &size);
 
@@ -242,11 +244,13 @@ EXPORT(int, sceJpegDecodeMJpegYCbCr, const uint8_t *pJpeg, SceSize isize,
     TRACY_FUNC(sceJpegDecodeMJpegYCbCr, pJpeg, isize, pYCbCr, osize, decodeMode, pCoefBuffer, coefBufferSize);
 
     const auto state = emuenv.kernel.obj_store.get<MJpegState>();
-    std::lock_guard<std::mutex> guard(state->decoderMutex);
+    const auto guard = ThreadState::lock_releasing_core(state->decoderMutex);
     configure_decoder(state, decodeMode);
 
     DecoderSize size = {};
 
+    // The Vita's JPEG hardware decodes while the thread waits
+    ThreadState::release_core();
     state->decoder->send(pJpeg, isize);
     state->decoder->receive(pYCbCr, &size);
 
@@ -288,11 +292,13 @@ EXPORT(int, sceJpegGetOutputInfo, const uint8_t *pJpeg, SceSize isize,
         return RET_ERROR(SCE_JPEG_ERROR_INVALID_COLOR_FORMAT);
 
     const auto state = emuenv.kernel.obj_store.get<MJpegState>();
-    std::lock_guard<std::mutex> guard(state->decoderMutex);
+    const auto guard = ThreadState::lock_releasing_core(state->decoderMutex);
     configure_decoder(state, decodeMode);
 
     DecoderSize size = {};
 
+    // The Vita's JPEG hardware decodes while the thread waits
+    ThreadState::release_core();
     state->decoder->send(pJpeg, isize);
     state->decoder->receive(nullptr, &size);
 

@@ -275,6 +275,8 @@ static int decode_picture(EmuEnvState &emuenv, SceAvcdecCtrl *decoder, const Sce
     SceAvcdecArrayPicture array;
     if (!copy_from_guest(emuenv.mem, &array, picture.address(), sizeof(array)))
         return SCE_AVCDEC_ERROR_INVALID_POINTER;
+    // The Vita's video hardware decodes while the thread waits
+    ThreadState::release_core();
     const int result = decode_to_picture_array(emuenv.mem, *codec, au, array);
     if (!copy_to_guest(emuenv.mem, picture.address(), &array.numOfOutput, sizeof(array.numOfOutput)))
         return SCE_AVCDEC_ERROR_INVALID_POINTER;
