@@ -32,6 +32,7 @@ namespace {
 
 void copy_global_to_current(Config::CurrentConfig &current, const Config &cfg) {
     current.cpu_opt = cfg.cpu_opt;
+    current.core_per_thread = cfg.core_per_thread;
     current.modules_mode = cfg.modules_mode;
     current.lle_modules = cfg.lle_modules;
     current.backend_renderer = cfg.backend_renderer;
@@ -78,6 +79,7 @@ void copy_global_to_current(Config::CurrentConfig &current, const Config &cfg) {
 
 void copy_current_to_global(Config &cfg, const Config::CurrentConfig &current) {
     cfg.cpu_opt = current.cpu_opt;
+    cfg.core_per_thread = current.core_per_thread;
     cfg.modules_mode = current.modules_mode;
     cfg.lle_modules = current.lle_modules;
     cfg.backend_renderer = current.backend_renderer;
@@ -179,8 +181,11 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
             out.lle_modules.emplace_back(m.text().as_string());
     }
 
-    if (!config_child.child("cpu").empty())
-        out.cpu_opt = config_child.child("cpu").attribute("cpu-opt").as_bool();
+    if (!config_child.child("cpu").empty()) {
+        const auto cpu = config_child.child("cpu");
+        out.cpu_opt = cpu.attribute("cpu-opt").as_bool();
+        out.core_per_thread = cpu.attribute("core-per-thread").as_bool(out.core_per_thread);
+    }
 
     if (!config_child.child("gpu").empty()) {
         const auto gpu = config_child.child("gpu");
@@ -271,6 +276,7 @@ bool save_custom_config(const Config::CurrentConfig &cc, const fs::path &config_
 
     auto cpu_child = config_child.append_child("cpu");
     cpu_child.append_attribute("cpu-opt") = cc.cpu_opt;
+    cpu_child.append_attribute("core-per-thread") = cc.core_per_thread;
 
     auto gpu_child = config_child.append_child("gpu");
     gpu_child.append_attribute("backend-renderer") = cc.backend_renderer.c_str();

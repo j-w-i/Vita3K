@@ -73,6 +73,9 @@ struct Config {
      */
     struct CurrentConfig {
         bool cpu_opt = true;
+        // Every thread runs as if it had a core of its own, instead of sharing the Vita's three by priority.
+        // For apps that the exact scheduler breaks or slows down.
+        bool core_per_thread = false;
         int modules_mode = ModulesMode::AUTOMATIC;
         std::vector<std::string> lle_modules = {};
         std::string audio_backend = "SDL";
