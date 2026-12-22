@@ -181,6 +181,8 @@ void PlayerState::close() {
     demuxer_ended = false;
     decoded_frame = false;
     last_frame_time = 0;
+    play_time = 0;
+    play_position = 0;
 }
 
 void PlayerState::open_stream(Stream &stream, int type) {
@@ -231,6 +233,7 @@ bool PlayerState::open(File new_file) {
         return false;
     }
 
+    play_position = to_milliseconds(format->start_time, AVRational{ 1, AV_TIME_BASE });
     playing = true;
     return true;
 }
@@ -287,6 +290,8 @@ void PlayerState::resume(uint64_t now) {
     // The video didn't fall behind while it was paused
     if (last_frame_time != 0)
         last_frame_time += now - paused_at;
+    if (play_time != 0)
+        play_time += now - paused_at;
 }
 
 bool PlayerState::video_frame_due(uint64_t now) {
@@ -346,6 +351,10 @@ bool PlayerState::seek(uint64_t time_ms) {
     flush_stream(video, time_ms);
     demuxer_ended = false;
     last_frame_time = 0;
+    play_time = 0;
+    play_position = time_ms;
+    if (format->start_time != AV_NOPTS_VALUE)
+        play_position = std::max(play_position, to_milliseconds(format->start_time, AVRational{ 1, AV_TIME_BASE }));
     return true;
 }
 
@@ -355,6 +364,42 @@ bool PlayerState::restart() {
         return false;
     decoded_frame = false;
     return true;
+}
+
+// The time the last frame of a stream ends, once all of the file is read. The packets tell it better than
+// the headers of a damaged file.
+uint64_t PlayerState::get_unread_end_ms(const Stream &stream) const {
+    if (stream.packets.empty())
+        return stream.next_timestamp;
+    const AVPacket *last = stream.packets.back();
+    return to_milliseconds(std::max(last->pts, last->dts) + last->duration, stream.context->pkt_timebase);
+}
+
+// A file is over when its last stream ends. Of a stream the app never read it isn't known whether it is
+// yet to be read, like a video whose short sound ended first, or never will be, like the sound of a movie
+// that is played muted. So that one counts as played along, and ends when its time is over.
+bool PlayerState::is_over(uint64_t now) const {
+    if (!audio.ended && !video.ended)
+        return false;
+    if (paused)
+        now = paused_at;
+    const uint64_t position = play_position + (play_time != 0 && now > play_time ? (now - play_time) / 1000 : 0);
+    for (const Stream *stream : { &audio, &video }) {
+        if (stream->context && !stream->ended && (stream->used || position < get_unread_end_ms(*stream)))
+            return false;
+    }
+    return true;
+}
+
+// Plays the next file, or this one again if it loops
+void PlayerState::go_on() {
+    if (!files_queue.empty() ? !play_next() : !looping || !restart())
+        playing = false;
+}
+
+void PlayerState::update(uint64_t now) {
+    if (playing && is_over(now))
+        go_on();
 }
 
 // Reads on until there is a packet of the stream, or no packet is left
@@ -417,9 +462,11 @@ bool PlayerState::decode_frame(Stream &stream, AVFrame *frame) {
     return false;
 }
 
-bool PlayerState::next_frame(Stream &stream, AVFrame *frame) {
+bool PlayerState::next_frame(Stream &stream, AVFrame *frame, uint64_t now) {
     while (playing && stream.context) {
         stream.used = true;
+        if (play_time == 0)
+            play_time = now;
         if (stream.pending) {
             av_frame_move_ref(frame, stream.pending);
             av_frame_free(&stream.pending);
@@ -429,20 +476,16 @@ bool PlayerState::next_frame(Stream &stream, AVFrame *frame) {
             return true;
         }
 
-        // The file ends with its last stream. One the app never read would keep a movie that is played
-        // without its sound from ending.
-        const Stream &other = &stream == &audio ? video : audio;
-        if (other.context && other.used && !other.ended)
+        if (!is_over(now))
             return false;
-        if (!files_queue.empty() ? !play_next() : !looping || !restart())
-            playing = false;
+        go_on();
     }
     return false;
 }
 
-bool PlayerState::receive_audio(PlayerAudioFrame &output) {
+bool PlayerState::receive_audio(PlayerAudioFrame &output, uint64_t now) {
     AVFrame *frame = av_frame_alloc();
-    const bool received = next_frame(audio, frame);
+    const bool received = next_frame(audio, frame, now);
     if (received) {
         output.samples = convert_samples_to_s16(frame);
         output.channels = frame->ch_layout.nb_channels;
@@ -454,9 +497,9 @@ bool PlayerState::receive_audio(PlayerAudioFrame &output) {
     return received;
 }
 
-bool PlayerState::receive_video(PlayerVideoFrame &output) {
+bool PlayerState::receive_video(PlayerVideoFrame &output, uint64_t now) {
     AVFrame *frame = av_frame_alloc();
-    bool received = next_frame(video, frame);
+    bool received = next_frame(video, frame, now);
     if (received) {
         output.data = convert_picture_to_nv12(frame);
         output.size = { { static_cast<uint32_t>(frame->width), static_cast<uint32_t>(frame->height) } };

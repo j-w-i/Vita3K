@@ -27,19 +27,27 @@ static int frame_number(const Movie &movie, const PlayerVideoFrame &frame) {
     return (luma - movie.first_luma + Movie::LUMA_STEP / 2) / Movie::LUMA_STEP;
 }
 
+// The time in microseconds, which goes on with each frame like for an app that plays them. It starts at a
+// time that isn't special.
+static uint64_t now = 7'000'000;
+
 static std::vector<int> read_video(PlayerState &player, const Movie &movie, int count = INT_MAX) {
     std::vector<int> frames;
     PlayerVideoFrame frame;
-    while (static_cast<int>(frames.size()) < count && player.receive_video(frame))
+    while (static_cast<int>(frames.size()) < count && player.receive_video(frame, now)) {
         frames.push_back(frame_number(movie, frame));
+        now += 1'000'000 / movie.fps;
+    }
     return frames;
 }
 
 static std::vector<int16_t> read_audio(PlayerState &player, size_t count = SIZE_MAX) {
     std::vector<int16_t> samples;
     PlayerAudioFrame frame;
-    while (samples.size() < count && player.receive_audio(frame))
+    while (samples.size() < count && player.receive_audio(frame, now)) {
         samples.insert(samples.end(), frame.samples.begin(), frame.samples.end());
+        now += 1'000'000ull * frame.sample_count / frame.sample_rate;
+    }
     return samples;
 }
 
@@ -83,7 +91,7 @@ TEST_F(Player, GivesFramesWithTheirTimeInMilliseconds) {
 
     PlayerVideoFrame video;
     for (int i = 0; i < 25; i++) {
-        ASSERT_TRUE(player.receive_video(video));
+        ASSERT_TRUE(player.receive_video(video, now));
         EXPECT_EQ(video.timestamp, 40u * i);
         EXPECT_EQ(video.size.width, 64u);
         EXPECT_EQ(video.size.height, 48u);
@@ -94,7 +102,7 @@ TEST_F(Player, GivesFramesWithTheirTimeInMilliseconds) {
     }
     PlayerAudioFrame audio;
     for (int i = 0; i < 20; i++) {
-        ASSERT_TRUE(player.receive_audio(audio));
+        ASSERT_TRUE(player.receive_audio(audio, now));
         EXPECT_EQ(audio.timestamp, 50u * i);
         EXPECT_EQ(audio.channels, 2u);
         EXPECT_EQ(audio.sample_rate, 8000u);
@@ -110,7 +118,7 @@ TEST_F(Player, TellsTheTimeWithoutVideo) {
     read_audio(player, 1200);
     EXPECT_EQ(player.get_time_ms(), 100u);
     PlayerVideoFrame frame;
-    EXPECT_FALSE(player.receive_video(frame));
+    EXPECT_FALSE(player.receive_video(frame, now));
     EXPECT_TRUE(player.is_playing());
     EXPECT_EQ(player.get_size().width, 0u);
     EXPECT_NE(player.get_framerate_microseconds(), 0u);
@@ -129,15 +137,53 @@ TEST_F(Player, PlaysTheVideoOnAfterTheAudio) {
     EXPECT_EQ(player.get_time_ms(), 960u);
 }
 
-TEST_F(Player, EndsWhenOneStreamIsNeverRead) {
+TEST_F(Player, EndsWithTheTimeOfAStreamThatIsNeverRead) {
+    // The sound was over before the video
     play(MOVIE);
     player.get_audio_format();
     EXPECT_EQ(read_video(player, MOVIE), range(0, 25));
     EXPECT_FALSE(player.is_playing());
 
+    // The video lasts half a second longer than the sound
     player.stop();
     play(MOVIE);
     EXPECT_EQ(read_audio(player), range<int16_t>(0, 4000));
+    player.update(now + 499'000);
+    EXPECT_TRUE(player.is_playing());
+    // A pause doesn't count
+    player.pause(now + 499'000);
+    player.update(now + 5'000'000);
+    EXPECT_TRUE(player.is_playing());
+    player.resume(now + 5'000'000);
+    player.update(now + 5'000'999);
+    EXPECT_TRUE(player.is_playing());
+    player.update(now + 5'001'000);
+    EXPECT_FALSE(player.is_playing());
+
+    // The time goes on from the one of a seek
+    player.stop();
+    play(MOVIE);
+    ASSERT_TRUE(player.seek(700));
+    EXPECT_TRUE(read_audio(player).empty());
+    player.update(now + 299'000);
+    EXPECT_TRUE(player.is_playing());
+    player.update(now + 300'000);
+    EXPECT_FALSE(player.is_playing());
+}
+
+TEST_F(Player, KeepsTheVideoThatIsReadAfterAShortSound) {
+    const Movie movie{ .frames = 25, .samples = 400 };
+    play(movie);
+    // The next file waits as well
+    ASSERT_TRUE(player.queue(make("next.avi", { .frames = 3 })));
+    EXPECT_EQ(read_audio(player).size(), 400u);
+    now += 300'000;
+    PlayerAudioFrame audio;
+    EXPECT_FALSE(player.receive_audio(audio, now));
+    player.update(now);
+    EXPECT_EQ(read_video(player, movie, 25), range(0, 25));
+    // Once it is read, it plays to its end however late it is
+    EXPECT_EQ(read_video(player, movie), range(0, 3));
     EXPECT_FALSE(player.is_playing());
 }
 
@@ -164,7 +210,7 @@ TEST_F(Player, LoopsWhenBothStreamsEnded) {
         EXPECT_EQ(read_video(player, MOVIE, 10), range(0, 10));
         EXPECT_EQ(read_audio(player, 4000), range<int16_t>(0, 4000));
         PlayerAudioFrame audio;
-        EXPECT_FALSE(player.receive_audio(audio));
+        EXPECT_FALSE(player.receive_audio(audio, now));
         EXPECT_EQ(read_video(player, MOVIE, 15), range(10, 25));
         EXPECT_TRUE(player.is_playing());
     }
@@ -203,10 +249,10 @@ TEST_F(Player, SeeksToTheFrameOfATime) {
     for (const int frame : { 33, 0, 40, 9, 10, 49, 1 }) {
         ASSERT_TRUE(player.seek(40 * frame));
         EXPECT_EQ(player.get_time_ms(), 40u * frame);
-        ASSERT_TRUE(player.receive_video(video));
+        ASSERT_TRUE(player.receive_video(video, now));
         EXPECT_EQ(video.timestamp, 40u * frame);
         EXPECT_EQ(frame_number(movie, video), frame);
-        ASSERT_TRUE(player.receive_audio(audio));
+        ASSERT_TRUE(player.receive_audio(audio, now));
         // The packet of 50 ms with that time
         const int packet = 40 * frame / 50;
         EXPECT_EQ(audio.timestamp, 50u * packet);
@@ -239,9 +285,9 @@ TEST_F(Player, GivesTheSizeOfEachFrame) {
     play({ .frames = 1 });
     ASSERT_TRUE(player.queue(make("large.avi", large)));
     PlayerVideoFrame frame;
-    ASSERT_TRUE(player.receive_video(frame));
+    ASSERT_TRUE(player.receive_video(frame, now));
     EXPECT_EQ(frame.size.width, 64u);
-    ASSERT_TRUE(player.receive_video(frame));
+    ASSERT_TRUE(player.receive_video(frame, now));
     EXPECT_EQ(frame.size.width, 160u);
     EXPECT_EQ(frame.size.height, 96u);
     EXPECT_EQ(frame.data.size(), 160u * 96 * 3 / 2);
@@ -271,8 +317,8 @@ TEST_F(Player, RefusesFilesItCannotPlay) {
     PlayerVideoFrame video;
     PlayerAudioFrame audio;
     EXPECT_FALSE(player.video_frame_due(1));
-    EXPECT_FALSE(player.receive_video(video));
-    EXPECT_FALSE(player.receive_audio(audio));
+    EXPECT_FALSE(player.receive_video(video, now));
+    EXPECT_FALSE(player.receive_audio(audio, now));
     EXPECT_FALSE(player.seek(0));
     EXPECT_NE(player.get_framerate_microseconds(), 0u);
     EXPECT_EQ(player.get_audio_format().channels, 0u);
@@ -345,7 +391,7 @@ TEST_F(Player, StartsTheFirstFileFirst) {
 TEST_F(Player, ShowsFramesAtTheFrameRate) {
     play(MOVIE);
     // The first frame shows at once however long the file was open
-    uint64_t now = 5'000'000;
+    now += 5'000'000;
     EXPECT_TRUE(player.video_frame_due(now));
     EXPECT_FALSE(player.video_frame_due(now + 39'999));
     EXPECT_TRUE(player.video_frame_due(now + 40'000));

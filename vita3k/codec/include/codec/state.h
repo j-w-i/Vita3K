@@ -317,6 +317,8 @@ struct PlayerState {
     // If it is time for the next video frame. A true answer counts as that frame being shown.
     bool video_frame_due(uint64_t now);
 
+    // Ends the file or goes on to the next once it is over, for an app that doesn't read frames until then
+    void update(uint64_t now);
     // False from the end of the last file on
     bool is_playing() const { return playing; }
     bool has_audio() const { return audio.context; }
@@ -324,9 +326,10 @@ struct PlayerState {
     // The time of the last frame given out, in milliseconds
     uint64_t get_time_ms() const;
 
-    // Give the next frame, false when the stream has none left
-    bool receive_audio(PlayerAudioFrame &output);
-    bool receive_video(PlayerVideoFrame &output);
+    // Give the next frame, false when the stream has none left. The file goes on until its other stream
+    // ends too. A stream the app hasn't read yet ends when its time is over.
+    bool receive_audio(PlayerAudioFrame &output, uint64_t now);
+    bool receive_video(PlayerVideoFrame &output, uint64_t now);
 
     // Describe the streams of the open file without taking a frame from them
     PlayerAudioFrame get_audio_format();
@@ -372,6 +375,8 @@ private:
     bool decoded_frame = false; // Since the file was opened or last went back to its start
     uint64_t paused_at = 0;
     uint64_t last_frame_time = 0; // 0 when the next frame is due at once
+    uint64_t play_time = 0; // When the first frame since the file was opened or sought was read, 0 before that
+    uint64_t play_position = 0; // The position in the file at that time, in milliseconds
 
     bool open(File new_file);
     void open_stream(Stream &stream, int type);
@@ -380,13 +385,16 @@ private:
     void flush_stream(Stream &stream, uint64_t time_ms);
     bool play_next();
     bool restart();
+    bool is_over(uint64_t now) const;
+    void go_on();
 
     uint64_t get_duration_ms(const Stream &stream) const;
     uint64_t get_start_time_ms(const Stream &stream) const;
+    uint64_t get_unread_end_ms(const Stream &stream) const;
 
     void read_packet(Stream &stream);
     bool decode_frame(Stream &stream, AVFrame *frame);
-    bool next_frame(Stream &stream, AVFrame *frame);
+    bool next_frame(Stream &stream, AVFrame *frame, uint64_t now);
 };
 
 void convert_rgb_to_yuv(const uint8_t *rgba, uint8_t *yuv, uint32_t width, uint32_t height, const DecoderColorSpace color_space, bool is_bgra, int32_t in_pitch);

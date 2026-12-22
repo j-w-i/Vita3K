@@ -463,7 +463,7 @@ EXPORT(bool, sceAvPlayerGetAudioData, SceUID player_handle, SceAvPlayerFrameInfo
 
     const std::lock_guard<std::mutex> lock(player_info->mutex);
     PlayerAudioFrame frame;
-    if (player_info->closed || player_info->player.is_paused() || !player_info->player.receive_audio(frame) || frame.samples.empty())
+    if (player_info->closed || player_info->player.is_paused() || !player_info->player.receive_audio(frame, current_time()) || frame.samples.empty())
         return false;
 
     const auto size = static_cast<uint32_t>(frame.samples.size() * sizeof(int16_t));
@@ -528,7 +528,8 @@ EXPORT(bool, sceAvPlayerGetVideoData, SceUID player_handle, SceAvPlayerFrameInfo
     const std::lock_guard<std::mutex> lock(player_info->mutex);
     // Only a new frame counts as data, so the app keeps the last one until the next is due
     PlayerVideoFrame frame;
-    if (player_info->closed || !player_info->player.video_frame_due(current_time()) || !player_info->player.receive_video(frame))
+    const uint64_t now = current_time();
+    if (player_info->closed || !player_info->player.video_frame_due(now) || !player_info->player.receive_video(frame, now))
         return false;
 
     const Ptr<uint8_t> buffer = store_frame(*player_info, player_info->video_ring, emuenv.mem, frame.data.data(), static_cast<uint32_t>(frame.data.size()), "Video");
@@ -575,6 +576,9 @@ EXPORT(bool, sceAvPlayerIsActive, SceUID player_handle) {
         return false;
 
     const std::lock_guard<std::mutex> lock(player_info->mutex);
+    if (player_info->closed)
+        return false;
+    player_info->player.update(current_time());
     return player_info->player.is_playing();
 }
 
