@@ -20,6 +20,7 @@
 #include <glutil/object_array.h>
 #include <renderer/gl/fence.h>
 
+#include <array>
 #include <cstdint>
 #include <utility>
 
@@ -27,8 +28,16 @@ namespace renderer::gl {
 
 struct RingBuffer {
 private:
+    static constexpr std::size_t segment_count = 4;
+    static constexpr std::size_t no_segment = segment_count;
+
     GLObjectArray<1> buffer_;
-    Fence safe_segment_consumed_fence_;
+    // One fence per segment, a segment is only written again once the draws that read it are done
+    std::array<Fence, segment_count> segment_fences_;
+    // Segments that were written since their last fence
+    std::array<bool, segment_count> segment_unfenced_{};
+    // Segment being filled
+    std::size_t current_segment_ = no_segment;
 
     std::uint8_t *base_;
     std::size_t cursor_;
@@ -37,18 +46,18 @@ private:
     GLenum purpose_;
 
     void create_and_map();
+    void enter_segment(const std::size_t segment);
 
 public:
     explicit RingBuffer(GLenum purpose, const std::size_t capacity);
     ~RingBuffer();
 
     // Allocate new data from ring buffer, return offset of the data resided in the buffer
-    // In case the data is full, it will wait for fence to notify previous draw commands has finished on previous buffer part
-    // and then reset the cursor
+    // When the data goes into another segment, it will wait for the fence telling that the previous draw commands have finished
+    // using this segment
     std::pair<std::uint8_t *, std::size_t> allocate(const std::size_t data_size);
 
-    // Notify the buffer that a draw call is done. This inserts a fence depends on the amount of data that has been consumed
-    // previously by push
+    // Notify the buffer that a draw call is done. This inserts a fence for the segments that have been filled
     void draw_call_done();
 
     GLint handle() const {

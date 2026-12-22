@@ -22,6 +22,8 @@
 #include <util/align.h>
 #include <util/log.h>
 
+#include <algorithm>
+
 namespace renderer::gl {
 
 RingBuffer::RingBuffer(GLenum purpose, const std::size_t capacity)
@@ -54,6 +56,19 @@ void RingBuffer::create_and_map() {
     }
 }
 
+void RingBuffer::enter_segment(const std::size_t segment) {
+    if (segment_unfenced_[segment]) {
+        LOG_ERROR("The size of the ring buffer has been reached before the draw using it was done!");
+        glFinish();
+    } else if (!segment_fences_[segment].wait_for_signal()) {
+        LOG_ERROR("Unable to wait for the draws using the ring buffer!");
+        glFinish();
+    }
+
+    segment_unfenced_[segment] = true;
+    current_segment_ = segment;
+}
+
 std::pair<std::uint8_t *, std::size_t> RingBuffer::allocate(const std::size_t data_size) {
     if (!base_) {
         create_and_map();
@@ -62,18 +77,23 @@ std::pair<std::uint8_t *, std::size_t> RingBuffer::allocate(const std::size_t da
         }
     }
 
+    if (data_size >= capacity_) {
+        LOG_ERROR("Data of size {} does not fit in the ring buffer!", data_size);
+        return std::make_pair(nullptr, static_cast<std::size_t>(-1));
+    }
+
     std::size_t offset = align(cursor_, 256);
 
     if ((offset + data_size) >= capacity_) {
-        if (!safe_segment_consumed_fence_.empty()) {
-            safe_segment_consumed_fence_.wait_for_signal();
-        } else {
-            LOG_ERROR("Sync fence has not been inserted but the size of the ring buffer has already reached full!");
-            glFinish();
-        }
-
         offset = 0;
-        cursor_ = 0;
+        current_segment_ = no_segment;
+    }
+
+    const std::size_t segment_size = capacity_ / segment_count;
+    const std::size_t last_segment = (offset + std::max<std::size_t>(data_size, 1) - 1) / segment_size;
+    for (std::size_t segment = offset / segment_size; segment <= last_segment; segment++) {
+        if (segment != current_segment_)
+            enter_segment(segment);
     }
 
     cursor_ = align(offset + data_size, 256);
@@ -81,9 +101,12 @@ std::pair<std::uint8_t *, std::size_t> RingBuffer::allocate(const std::size_t da
 }
 
 void RingBuffer::draw_call_done() {
-    // Insert a fence when the buffer has been consumed about 25% (same as RPCS3)
-    if (safe_segment_consumed_fence_.empty() && (cursor_ >= (capacity_ >> 2))) {
-        safe_segment_consumed_fence_.insert();
+    // The next draws may still use the segment being filled, it gets its fence once it is left
+    for (std::size_t segment = 0; segment < segment_count; segment++) {
+        if (segment_unfenced_[segment] && segment != current_segment_) {
+            segment_fences_[segment].insert();
+            segment_unfenced_[segment] = false;
+        }
     }
 }
 

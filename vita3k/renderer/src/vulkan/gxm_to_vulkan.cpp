@@ -18,7 +18,12 @@
 #include <renderer/vulkan/gxm_to_vulkan.h>
 
 #include <gxm/functions.h>
+#include <util/align.h>
 #include <util/log.h>
+
+#include <vulkan/vulkan_format_traits.hpp>
+
+#include <algorithm>
 
 namespace renderer::vulkan {
 
@@ -483,8 +488,9 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
         return vk::Format::eR4G4B4A4UnormPack16;
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
-        // TODO: only ABGR or ARGB swizzle is supported with this format
-        return vk::Format::eA2R10G10B10UnormPack32;
+        // the swizzles expect the first component in the lower bits, as in every unpacked format
+        // surfaces with another order than ABGR are repacked when they are synced, see repack_a2b10g10r10
+        return vk::Format::eA2B10G10R10UnormPack32;
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
         // This format is not supported on modern GPUs, give something bigger
         return vk::Format::eR16G16B16A16Sfloat;
@@ -501,6 +507,35 @@ vk::Format translate_surface_format(SceGxmColorBaseFormat base_format, bool supp
         return vk::Format::eR8G8B8A8Unorm;
 
     return translate_format(base_format);
+}
+
+template <typename F>
+static void repack_pixels(uint32_t *pixels, const uint32_t count, const F &pack) {
+    for (uint32_t i = 0; i < count; i++) {
+        const uint32_t pixel = pixels[i];
+        pixels[i] = pack(pixel & 0x3FF, (pixel >> 10) & 0x3FF, (pixel >> 20) & 0x3FF, pixel >> 30);
+    }
+}
+
+void repack_a2b10g10r10(uint32_t *pixels, const uint32_t count, const vk::ComponentMapping &swizzle) {
+    // the red component is enough to tell the swizzles apart, see translate_swizzle4
+    switch (swizzle.r) {
+    case vk::ComponentSwizzle::eB:
+        // ARGB
+        repack_pixels(pixels, count, [](uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return (a << 30) | (r << 20) | (g << 10) | b; });
+        break;
+    case vk::ComponentSwizzle::eA:
+        // RGBA
+        repack_pixels(pixels, count, [](uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return (r << 22) | (g << 12) | (b << 2) | a; });
+        break;
+    case vk::ComponentSwizzle::eG:
+        // BGRA
+        repack_pixels(pixels, count, [](uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return (b << 22) | (g << 12) | (r << 2) | a; });
+        break;
+    default:
+        // ABGR, already in the right order
+        break;
+    }
 }
 } // namespace color
 
@@ -622,6 +657,14 @@ static vk::ComponentMapping translate_swizzle4_abgr(SceGxmTextureSwizzle4Mode mo
         return swizzle_rgba;
     case SCE_GXM_TEXTURE_SWIZZLE4_BGRA:
         return swizzle_bgra;
+    case SCE_GXM_TEXTURE_SWIZZLE4_1BGR:
+        return swizzle_abg1;
+    case SCE_GXM_TEXTURE_SWIZZLE4_1RGB:
+        return swizzle_gba1;
+    case SCE_GXM_TEXTURE_SWIZZLE4_RGB1:
+        return swizzle_rgb1;
+    case SCE_GXM_TEXTURE_SWIZZLE4_BGR1:
+        return swizzle_bgr1;
     default:
         LOG_ERROR("Unknown swizzle mode {}", log_hex(mode));
         return {};
@@ -721,6 +764,8 @@ vk::ComponentMapping translate_swizzle(SceGxmTextureFormat format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
     case SCE_GXM_TEXTURE_BASE_FORMAT_ETC1:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
         return translate_swizzle3(static_cast<SceGxmTextureSwizzle3Mode>(swizzle));
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
@@ -847,9 +892,11 @@ vk::Format translate_format(SceGxmTextureBaseFormat base_format) {
         return vk::Format::eA1R5G5B5UnormPack16;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
         // TODO: same as for the color format
-        return vk::Format::eA2R10G10B10UnormPack32;
+        return vk::Format::eA2B10G10R10UnormPack32;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
-        // not supported by modern GPUs
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
+        // not supported by modern GPUs, the texture cache converts them
         return vk::Format::eR16G16B16A16Sfloat;
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_UBC1:
@@ -932,6 +979,32 @@ vk::Filter translate_filter(SceGxmTextureFilter src) {
         LOG_ERROR("Unknown texture filter {}", log_hex(src));
         return vk::Filter::eNearest;
     }
+}
+
+uint32_t get_staging_size(const SceGxmTexture &texture, const vk::Format vk_format, const uint32_t mip_count) {
+    const SceGxmTextureBaseFormat base_format = gxm::get_base_format(gxm::get_format(texture));
+    // we only want an upper bound, it doesn't matter if because of some conversions we later get the width instead of the stride
+    uint32_t stride = next_power_of_two(gxm::get_width(texture));
+    uint32_t height = next_power_of_two(gxm::get_height(texture));
+
+    if (texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+        uint32_t pixels_per_stride = gxm::get_stride_in_bytes(texture) / ((gxm::bits_per_pixel(base_format) + 7) / 8);
+        if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_P4 || gxm::is_etc_format(base_format))
+            // 4 bits per pixel
+            pixels_per_stride *= 2;
+        stride = std::max(stride, pixels_per_stride);
+    }
+
+    const auto block_extent = vk::blockExtent(vk_format);
+    uint32_t size = 0;
+    for (uint32_t mip = 0; mip < mip_count; mip++) {
+        // the texture cache aligns the stride of tiled and YUV420 textures to 32 pixels, and to less for the others
+        const uint32_t mip_stride = align(std::max(stride >> mip, 1U), 32);
+        const uint32_t mip_height = std::max(height >> mip, 1U);
+        size += (mip_stride + block_extent[0] - 1) / block_extent[0] * ((mip_height + block_extent[1] - 1) / block_extent[1]) * vk::blockSize(vk_format);
+    }
+
+    return size;
 }
 } // namespace texture
 } // namespace renderer::vulkan

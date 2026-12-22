@@ -114,14 +114,6 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         recompile_fragment_shaders(renderer, context);
     }
 
-    const bool front_disabled = context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
-    const bool back_disabled = (context.record.two_sided == SCE_GXM_TWO_SIDED_DISABLED) ? front_disabled : context.record.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
-    if (front_disabled != back_disabled && !renderer.side_disable_used) {
-        LOG_INFO("The game disables the fragment program of one side, recompiling shaders to discard it");
-        renderer.side_disable_used = true;
-        recompile_fragment_shaders(renderer, context);
-    }
-
     // Shader interlock uses early depth tests, which ignore gl_FragDepth writes.
     // Keep that path unchanged until depth replacement can preserve its ordering.
     const bool early_depth = fragment_program_gxp.is_frag_color_used() && features.should_use_shader_interlock();
@@ -197,11 +189,12 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     const SceGxmColorBaseFormat base_format = gxm::get_base_format(context.record.color_surface.colorFormat);
     const GLenum surface_format = color::translate_internal_format(base_format);
 
-    const bool both_side_fragment_program_disabled = (context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED)
-        && ((context.record.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED) || (context.record.two_sided == SCE_GXM_TWO_SIDED_DISABLED));
+    const bool fragment_program_disabled = is_fragment_program_disabled(context.record, type);
+    const bool front_disabled = context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
+    const bool split_sides = draws_sides_apart(context.record, type);
 
     const bool binds_color_image = fragment_program_gxp.is_frag_color_used() && features.is_programmable_blending_need_to_bind_color_attachment()
-        && !both_side_fragment_program_disabled && !use_raw_image;
+        && !fragment_program_disabled && !use_raw_image;
     if (context.record.color_surface.gamma && renderer.surface_cache.support_srgb_decode && surface_format == GL_RGBA8)
         // sRGB textures cannot be used as images (reads return 0), the shader does the conversion then
         renderer.surface_cache.set_color_surface_srgb(context.record.color_surface.data, !binds_color_image);
@@ -210,7 +203,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     if (fragment_program_gxp.is_frag_color_used() && features.is_programmable_blending_need_to_bind_color_attachment()) {
         GLuint desired_raw_tex = 0;
         GLuint desired_color_tex = 0;
-        if (!both_side_fragment_program_disabled) {
+        if (!fragment_program_disabled) {
             if (use_raw_image)
                 desired_raw_tex = context.current_color_attachment;
             else
@@ -247,6 +240,11 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
     vert_ublock.unclamped_depth = unclamped_depth ? 1.0f : 0.0f;
+    // OpenGL clamps the size to the range of the GPU
+    vert_ublock.point_size_min = 0.0f;
+    vert_ublock.point_size_max = 65535.0f;
+    vert_ublock.point_size_scale = renderer.res_multiplier;
+    vert_ublock.point_size = context.record.line_width * renderer.res_multiplier;
     vert_ublock.screen_width = static_cast<float>(context.record.color_surface.width);
     vert_ublock.screen_height = static_cast<float>(context.record.color_surface.height);
 
@@ -260,17 +258,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     }
 
     shader::RenderFragUniformBlock &frag_ublock = context.current_frag_render_info;
-    if (both_side_fragment_program_disabled) {
-        frag_ublock.front_disabled = 0.0f;
-        frag_ublock.back_disabled = 0.0f;
+    if (fragment_program_disabled) {
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         context.state_cache.color_mask_valid = false;
-    } else {
-        frag_ublock.front_disabled = (context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED) ? 1.0f : 0.0f;
-        if (context.record.two_sided == SCE_GXM_TWO_SIDED_DISABLED)
-            frag_ublock.back_disabled = frag_ublock.front_disabled;
-        else
-            frag_ublock.back_disabled = (context.record.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED) ? 1.0f : 0.0f;
     }
 
     // nothing can observe the color of this scene, see cmd_handle_draw
@@ -358,15 +348,13 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
             glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
         }
         if (context.record.is_maskupdate) {
-            sync_depth_data(renderer, context.record);
-            sync_stencil_data(context.record, mem);
-            // sync_stencil_data writes every stencil bit, restore the write masks
-            sync_stencil_func(context, context.record, true);
-            sync_stencil_func(context, context.record, false);
+            // the scene goes on with the depth and stencil it has drawn so far
+            glEnable(GL_DEPTH_TEST);
+            glEnable(GL_STENCIL_TEST);
             glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
         }
 
-        if (both_side_fragment_program_disabled || context.record.skip_color_output) {
+        if (fragment_program_disabled || context.record.skip_color_output) {
             sync_blending(context, context.record, features, mem);
         }
     };
@@ -443,7 +431,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     }
 
     GLuint visibility_query = 0;
-    if (counts_visibility && both_side_fragment_program_disabled && fragment_program_gxp.is_discard_used()) {
+    if (counts_visibility && fragment_program_disabled && fragment_program_gxp.is_discard_used()) {
         // the disabled program still runs here, its discards must not hide the samples
         context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, 0 });
     } else if (counts_visibility) {
@@ -457,19 +445,52 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         glBeginQuery(GL_SAMPLES_PASSED, visibility_query);
     }
 
-    // Draw.
-    if (order_primitives) {
-        const std::size_t per_primitive = mode == GL_POINTS ? 1 : (mode == GL_LINES ? 2 : 3);
-        for (std::size_t first = 0; first + per_primitive <= count; first += per_primitive) {
-            // the barrier before the first primitive was issued above
-            if (first)
-                glTextureBarrier();
-            glDrawElementsBaseVertex(mode, static_cast<GLsizei>(per_primitive), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second + first * index_size), base_vertex);
+    const auto draw_elements = [&]() {
+        if (order_primitives) {
+            const std::size_t per_primitive = mode == GL_POINTS ? 1 : (mode == GL_LINES ? 2 : 3);
+            for (std::size_t first = 0; first + per_primitive <= count; first += per_primitive) {
+                // the barrier before the first primitive was issued above
+                if (first)
+                    glTextureBarrier();
+                glDrawElementsBaseVertex(mode, static_cast<GLsizei>(per_primitive), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second + first * index_size), base_vertex);
+            }
+        } else if (instance_count == 1) {
+            glDrawElementsBaseVertex(mode, static_cast<GLsizei>(count), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second), base_vertex);
+        } else {
+            glDrawElementsInstancedBaseVertex(mode, static_cast<GLsizei>(count), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second), instance_count, base_vertex);
         }
-    } else if (instance_count == 1) {
-        glDrawElementsBaseVertex(mode, static_cast<GLsizei>(count), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second), base_vertex);
+    };
+
+    // Draw.
+    if (split_sides) {
+        // Only one side has a fragment program, draw the other one first. It writes the depth and stencil but no color.
+        // SCE_GXM_CULL_CCW keeps the front faces, which are clockwise
+        GxmRecordState &record = context.record;
+        record.cull_mode = front_disabled ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
+        sync_cull(context, record);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        context.state_cache.color_mask_valid = false;
+        // the color mask does not apply to images
+        if (context.bound_raw_image_tex != 0)
+            glBindImageTexture(shader::COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA16UI);
+        if (context.bound_color_image_tex != 0)
+            glBindImageTexture(shader::COLOR_ATTACHMENT_TEXTURE_SLOT_IMAGE, 0, 0, GL_FALSE, 0, GL_READ_WRITE, context.bound_color_image_format);
+        draw_elements();
+
+        record.cull_mode = front_disabled ? SCE_GXM_CULL_CW : SCE_GXM_CULL_CCW;
+        sync_cull(context, record);
+        if (context.bound_raw_image_tex != 0)
+            glBindImageTexture(shader::COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE, context.bound_raw_image_tex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA16UI);
+        if (context.bound_color_image_tex != 0)
+            glBindImageTexture(shader::COLOR_ATTACHMENT_TEXTURE_SLOT_IMAGE, context.bound_color_image_tex, 0, GL_FALSE, 0, GL_READ_WRITE, context.bound_color_image_format);
+        if (!record.skip_color_output)
+            sync_blending(context, record, features, mem);
+        draw_elements();
+
+        record.cull_mode = SCE_GXM_CULL_NONE;
+        sync_cull(context, record);
     } else {
-        glDrawElementsInstancedBaseVertex(mode, static_cast<GLsizei>(count), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second), instance_count, base_vertex);
+        draw_elements();
     }
 
     if (visibility_query)

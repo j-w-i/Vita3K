@@ -18,6 +18,12 @@ struct RenderVertUniformBlock {
     float z_offset;
     float z_scale;
     float unclamped_depth = 0.0f;
+    // size of the points when the program does not output it
+    float point_size = 1.0f;
+    // applied to the point size the program outputs
+    float point_size_scale = 1.0f;
+    float point_size_min = 1.0f;
+    float point_size_max = 1.0f;
 };
 
 // used internally to identify the field by the shader recompiler
@@ -29,12 +35,14 @@ enum VertUniformFieldId : uint32_t {
     VERT_UNIFORM_screen_height,
     VERT_UNIFORM_z_offset,
     VERT_UNIFORM_z_scale,
-    VERT_UNIFORM_unclamped_depth
+    VERT_UNIFORM_unclamped_depth,
+    VERT_UNIFORM_point_size,
+    VERT_UNIFORM_point_size_scale,
+    VERT_UNIFORM_point_size_min,
+    VERT_UNIFORM_point_size_max
 };
 
 struct RenderFragUniformBlock {
-    float back_disabled;
-    float front_disabled;
     float writing_mask;
     float use_raw_image;
     float res_multiplier;
@@ -44,8 +52,6 @@ struct RenderFragUniformBlock {
 };
 
 enum FragUniformFieldId : uint32_t {
-    FRAG_UNIFORM_back_disabled,
-    FRAG_UNIFORM_front_disabled,
     FRAG_UNIFORM_writing_mask,
     FRAG_UNIFORM_use_raw_image,
     FRAG_UNIFORM_res_multiplier,

@@ -262,30 +262,34 @@ bool USSETranslatorVisitor::i8mad(
     if ((csel0 != 0) || (asel0 != 0)) {
         // We build source0 (the add component in this loop)
         // Using OpVectorShuffle to construct the final one.
-        std::vector<spv::Id> shuffle_ops = { src0_add, src1_mul };
+        // The swizzle of the multiplied source1 does not apply to the added one.
+        Operand src1_add_op = inst.opr.src1;
+        src1_add_op.swizzle = SWIZZLE_CHANNEL_4_DEFAULT;
+        const spv::Id src1_add = csel1 ? load(src1_add_op, 0b1111, src1_repeat_offset) : src1_mul;
+        std::vector<spv::IdImmediate> shuffle_ops = { { true, src0_add }, { true, src1_add } };
 
         switch (csel0) {
         case 0:
-            shuffle_ops.insert(shuffle_ops.end(), { 0, 1, 2 });
+            shuffle_ops.insert(shuffle_ops.end(), { { false, 0 }, { false, 1 }, { false, 2 } });
             break;
 
         case 1:
             // Use src1 rgb
-            shuffle_ops.insert(shuffle_ops.end(), { 4, 5, 6 });
+            shuffle_ops.insert(shuffle_ops.end(), { { false, 4 }, { false, 5 }, { false, 6 } });
             add_swizz_rgb_src0 = false;
 
             break;
 
         case 2:
             // Use src0 full alpha
-            shuffle_ops.insert(shuffle_ops.end(), { 3, 3, 3 });
+            shuffle_ops.insert(shuffle_ops.end(), { { false, 3 }, { false, 3 }, { false, 3 } });
             add_swizz_rgb = { usse::SwizzleChannel::C_W, usse::SwizzleChannel::C_W, usse::SwizzleChannel::C_W };
 
             break;
 
         case 3:
             // Use src1 full alpha
-            shuffle_ops.insert(shuffle_ops.end(), { 7, 7, 7 });
+            shuffle_ops.insert(shuffle_ops.end(), { { false, 7 }, { false, 7 }, { false, 7 } });
             add_swizz_rgb = { usse::SwizzleChannel::C_W, usse::SwizzleChannel::C_W, usse::SwizzleChannel::C_W };
             add_swizz_rgb_src0 = false;
 
@@ -299,12 +303,12 @@ bool USSETranslatorVisitor::i8mad(
         switch (asel0) {
         case 0:
             // Use src0 alpha
-            shuffle_ops.push_back(3);
+            shuffle_ops.push_back({ false, 3 });
             break;
 
         case 1:
             // Use src1 alpha
-            shuffle_ops.push_back(7);
+            shuffle_ops.push_back({ false, 7 });
             break;
 
         default:
@@ -316,7 +320,7 @@ bool USSETranslatorVisitor::i8mad(
     }
 
     spv::Id result = m_b.createBinOp(spv::OpIMul, m_b.getTypeId(src1_mul), src1_mul, src2_mul);
-    result = m_b.createBinOp(src0_neg ? spv::OpISub : spv::OpIAdd, m_b.getTypeId(src1_mul), result, src0_add);
+    result = m_b.createBinOp(src0_neg ? spv::OpISub : spv::OpIAdd, m_b.getTypeId(src1_mul), result, final_add);
 
     store(inst.opr.dest, result, 0b1111, dest_repeat_offset);
 

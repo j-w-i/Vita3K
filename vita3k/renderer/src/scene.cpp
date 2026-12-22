@@ -312,6 +312,10 @@ COMMAND(handle_draw) {
     // The commands of a scene can be submitted in several parts, so the first reader is only seen
     // when it is drawn: the draws before it in that one scene keep their color skipped.
     GxmRecordState &record = render_context->record;
+    // A mask update writes what the stencil function lets through. The function can be set before the
+    // mask update program is, so it is only read once the draw is known.
+    if (record.is_maskupdate)
+        record.writing_mask = record.front_stencil_state_op.func == SCE_GXM_STENCIL_FUNC_NEVER ? 0.0f : 1.0f;
     RenderTarget *target = render_context->current_render_target;
     const bool has_color_surface = static_cast<bool>(record.color_surface.data);
     if (!has_color_surface && target && !target->color_observed_without_surface) {

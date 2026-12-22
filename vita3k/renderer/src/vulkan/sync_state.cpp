@@ -215,15 +215,12 @@ void sync_visibility_buffer(VKContext &context, Ptr<uint32_t> buffer, uint32_t s
         return;
     }
 
-    auto ite = context.visibility_buffers.find(buffer.address());
-    if (ite == context.visibility_buffers.end()) {
-        context.visibility_buffers[buffer.address()] = { buffer.address(), nullptr, 0, static_cast<uint32_t>(stride / sizeof(uint32_t)) };
-        ite = context.visibility_buffers.find(buffer.address());
+    // the same address can be set again with another stride
+    VisibilityBuffer &visibility_buffer = context.visibility_buffers[buffer.address()];
+    visibility_buffer.address = buffer.address();
+    visibility_buffer.size = static_cast<uint32_t>(stride / sizeof(uint32_t));
 
-        std::tie(ite->second.gpu_buffer, ite->second.buffer_offset) = context.state.get_matching_mapping(buffer.cast<void>());
-    }
-
-    context.current_visibility_buffer = &ite->second;
+    context.current_visibility_buffer = &visibility_buffer;
 }
 
 void sync_visibility_index(VKContext &context, bool enable, uint32_t index, bool is_increment) {

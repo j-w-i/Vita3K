@@ -24,13 +24,16 @@ namespace renderer::gl {
 class Fence {
 private:
     GLsync sync_;
-    bool signaled_;
 
 public:
-    explicit Fence();
+    Fence();
     ~Fence();
+    Fence(const Fence &) = delete;
+    Fence &operator=(const Fence &) = delete;
 
+    // Put a new fence after the commands issued so far
     void insert();
+    // Wait for these commands to be done and remove the fence, return false if the wait failed
     bool wait_for_signal();
 
     bool empty() const {

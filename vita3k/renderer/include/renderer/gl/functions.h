@@ -62,8 +62,6 @@ void sync_clipping(const GLState &state, GLContext &context);
 void sync_cull(GLContext &context, const GxmRecordState &state);
 void sync_depth_func(GLContext &context, const SceGxmDepthFunc func, const bool is_front);
 void sync_depth_write_enable(GLContext &context, const SceGxmDepthWriteMode mode, const bool is_front);
-void sync_depth_data(const GLState &renderer, const renderer::GxmRecordState &state);
-void sync_stencil_data(const renderer::GxmRecordState &state, const MemState &mem);
 void sync_depth_stencil_data(const GLState &renderer, const renderer::GxmRecordState &state);
 void sync_stencil_func(GLContext &context, const GxmRecordState &state, const bool is_back_stencil);
 void sync_mask(const GLState &state, GLContext &context, const MemState &mem);

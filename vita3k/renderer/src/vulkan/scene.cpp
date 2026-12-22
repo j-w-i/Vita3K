@@ -525,7 +525,8 @@ static void framebuffer_fetch_barrier(VKContext &context) {
         vk::DependencyFlagBits::eByRegion, barrier, {}, {});
 }
 
-void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
+// Returns false when the draw is dropped because its indices or vertices do not fit in their ring
+static bool draw_visible_sides(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
     Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config, int32_t base_vertex) {
     const SceGxmFragmentProgram &gxm_fragment_program = *context.record.fragment_program.get(mem);
 
@@ -536,7 +537,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     const bool maskupdate = gxm_fragment_program.is_maskupdate;
     const SceGxmProgram &fragment_program_gxp = *gxm_fragment_program.program.get(mem);
     const bool uses_framebuffer_fetch = !maskupdate && fragment_program_gxp.is_frag_color_used()
-        && context.record.front_side_fragment_program_mode != SCE_GXM_FRAGMENT_PROGRAM_DISABLED && !fragment_program_gxp.has_no_effect();
+        && !is_fragment_program_disabled(context.record, type) && !fragment_program_gxp.has_no_effect();
     const bool masked_fetch = uses_framebuffer_fetch && context.state.features.should_use_shader_interlock()
         && context.state.features.use_mask_bit && context.render_target->mask_may_reject;
     const bool ordered_fetch = masked_fetch && !context.state.support_rasterized_order_access;
@@ -598,7 +599,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         }
         context.vertex_uniform_storage_allocated = false;
         context.fragment_uniform_storage_allocated = false;
-        return;
+        return true;
     }
 
     // when we do multiple render pass for one scene (shader interlock or slow macroblock),
@@ -671,8 +672,11 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     }
 
     // can happen with asynchronous pipeline compilation
-    if (context.current_pipeline == nullptr)
-        return;
+    if (context.current_pipeline == nullptr) {
+        context.vertex_uniform_storage_allocated = false;
+        context.fragment_uniform_storage_allocated = false;
+        return true;
+    }
 
     if (config.log_active_shaders) {
         const std::string hash_text_f = hex_string(context.record.fragment_program.get(mem)->renderer_data->hash);
@@ -706,6 +710,13 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
     vert_ublock.unclamped_depth = context.record.unclamped_depth ? 1.0f : 0.0f;
+    // without this feature, 1 is the only valid size
+    const bool large_points = context.state.physical_device_features.largePoints;
+    const auto &point_size_range = context.state.physical_device_properties.limits.pointSizeRange;
+    vert_ublock.point_size_min = large_points ? point_size_range[0] : 1.0f;
+    vert_ublock.point_size_max = large_points ? point_size_range[1] : 1.0f;
+    vert_ublock.point_size_scale = context.state.res_multiplier;
+    vert_ublock.point_size = std::clamp(context.record.line_width * context.state.res_multiplier, vert_ublock.point_size_min, vert_ublock.point_size_max);
     vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
     vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
 
@@ -843,7 +854,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (!draw_fits || !bind_vertex_streams(context, mem, instance_count, max_index, min_index)) {
         context.vertex_uniform_storage_allocated = false;
         context.fragment_uniform_storage_allocated = false;
-        return;
+        return false;
     }
 
     if (ordered_fetch) {
@@ -868,6 +879,33 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 
     context.vertex_uniform_storage_allocated = false;
     context.fragment_uniform_storage_allocated = false;
+    return true;
+}
+
+void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
+    Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config, int32_t base_vertex) {
+    GxmRecordState &record = context.record;
+    if (!draws_sides_apart(record, type)) {
+        draw_visible_sides(context, type, format, indices, count, instance_count, mem, config, base_vertex);
+        return;
+    }
+
+    // The side without fragment program still writes the depth and stencil, draw it first
+    const bool front_disabled = record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
+    // Binding the streams consumes them. Each side uploads its own copy, as the first one can end up in a ring
+    // since replaced by a larger one, or start at another vertex when only one side expands its indices
+    const auto vertex_streams = record.vertex_streams;
+    // SCE_GXM_CULL_CCW keeps the front faces, which are clockwise
+    for (const bool draw_front : { front_disabled, !front_disabled }) {
+        record.cull_mode = draw_front ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
+        context.refresh_pipeline = true;
+        record.vertex_streams = vertex_streams;
+        // a draw that does not fit is skipped as a whole
+        if (!draw_visible_sides(context, type, format, indices, count, instance_count, mem, config, base_vertex))
+            break;
+    }
+    record.cull_mode = SCE_GXM_CULL_NONE;
+    context.refresh_pipeline = true;
 }
 
 } // namespace renderer::vulkan

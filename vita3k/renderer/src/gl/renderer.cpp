@@ -290,6 +290,9 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
     else
         gl_state.features.support_zero_to_one_depth = false;
+
+    // OpenGL ES always uses the point size of the shader
+    glEnable(GL_PROGRAM_POINT_SIZE);
 #endif
 
     if (gl_state.features.direct_fragcolor) {
@@ -386,7 +389,7 @@ bool GLState::init() {
 }
 
 void GLState::update_shader_version() {
-    shader_version = fmt::format("v{}{}{}", shader::CURRENT_VERSION, (features.use_mask_bit && !mask_used) ? "nm" : "", side_disable_used ? "" : "ns");
+    shader_version = fmt::format("v{}{}", shader::CURRENT_VERSION, (features.use_mask_bit && !mask_used) ? "nm" : "");
 }
 
 void GLState::late_init(const Config &cfg, const std::string_view game_id, MemState &mem) {

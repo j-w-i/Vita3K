@@ -51,7 +51,7 @@ static SwsContext *get_sws_context(YUVConversionCache &cache, size_t width, size
     return context;
 }
 
-void yuv420_texture_to_rgb(YUVConversionCache &cache, uint8_t *dst, const uint8_t *src, uint32_t width, uint32_t height, uint32_t layout_width, uint32_t layout_height, bool is_p3) {
+void yuv420_texture_to_rgb(YUVConversionCache &cache, uint8_t *dst, uint32_t dst_stride, const uint8_t *src, uint32_t width, uint32_t height, uint32_t layout_width, uint32_t layout_height, bool is_p3) {
     SwsContext *context = get_sws_context(cache, width, height, is_p3);
     assert(context);
 
@@ -77,7 +77,7 @@ void yuv420_texture_to_rgb(YUVConversionCache &cache, uint8_t *dst, const uint8_
     };
 
     const int dst_strides[] = {
-        static_cast<int>(width * 4),
+        static_cast<int>(dst_stride * 4),
     };
 
     int error = sws_scale(context, slices, strides, 0, height, dst_slices, dst_strides);
