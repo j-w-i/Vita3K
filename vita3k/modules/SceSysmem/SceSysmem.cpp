@@ -19,12 +19,15 @@
 #include "SceSysmemForDriver.h"
 
 #include <emuenv/state.h>
+#include <gxm/state.h>
 #include <kernel/memory.h>
 #include <kernel/state.h>
 #include <kernel/types.h>
 #include <mem/functions.h>
 
 #include <packages/sfo.h>
+#include <renderer/functions.h>
+#include <renderer/state.h>
 
 #include <util/fs.h>
 #include <util/string_utils.h>
@@ -406,10 +409,44 @@ void init_app_memory(EmuEnvState &emuenv) {
         }
         if (const MemBlockRef block = alloc_shared_block(emuenv.mem, *state, name, static_cast<SceSize>(data.size()))) {
             open_block(emuenv.kernel, *state, block);
-            memcpy(Ptr<uint8_t>(block->vbase).get(emuenv.mem), data.data(), data.size());
+            // The app may only read it
+            write_guest(emuenv.mem, block->vbase, data.data(), static_cast<uint32_t>(data.size()));
         }
     }
 }
+
+// The first open of a block can move its memory on the host. A GPU driver that uses the memory directly
+// keeps the old one, so the GPU's mappings of the block are made again around the open.
+class GpuMemoryRemap {
+public:
+    GpuMemoryRemap(EmuEnvState &emuenv, std::string_view name)
+        : renderer(*emuenv.renderer) {
+        if (!renderer.features.enable_memory_mapping || renderer.mapping_method != MappingMethod::ExernalHost)
+            return;
+        // No mapping comes or goes until they are made again. The lock is taken before the ones of the blocks.
+        lock = std::unique_lock(emuenv.gxm.gpu_mem_blocks_mutex);
+        const MemBlockRef block = ref_cast<MemBlock>(emuenv.kernel.objects.find_openable(name));
+        if (!block || !alias_moves_memory(emuenv.mem, block->mapped_base()))
+            return;
+        for (const MemoryMapInfo &mapped : emuenv.gxm.memory_mapped_regions) {
+            if (mapped.heap != GpuHeap::Memory || !mapped.size || mapped.base - block->vbase >= block->size)
+                continue;
+            renderer::send_single_command(renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, mapped.base);
+            ranges.emplace_back(mapped.base, mapped.size);
+        }
+    }
+    ~GpuMemoryRemap() {
+        for (const auto &[base, size] : ranges)
+            renderer::send_single_command(renderer, nullptr, renderer::CommandOpcode::MemoryMap, true, base, size);
+    }
+    GpuMemoryRemap(const GpuMemoryRemap &) = delete;
+    GpuMemoryRemap &operator=(const GpuMemoryRemap &) = delete;
+
+private:
+    renderer::State &renderer;
+    std::unique_lock<std::mutex> lock;
+    std::vector<std::pair<Address, uint32_t>> ranges;
+};
 
 EXPORT(SceUID, sceKernelOpenMemBlock, Ptr<const char> pName, SceUInt32 flags) {
     TRACY_FUNC(sceKernelOpenMemBlock, pName, flags);
@@ -422,7 +459,8 @@ EXPORT(SceUID, sceKernelOpenMemBlock, Ptr<const char> pName, SceUInt32 flags) {
     if (const SceInt32 error = copy_uid_name(emuenv.mem, pName, 0, name))
         return RET_ERROR(error);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto uid = open_client_block(emuenv.kernel, *state, name.data(), flags);
+    GpuMemoryRemap remap(emuenv, name.data());
+    const auto uid = open_client_block(emuenv.kernel, emuenv.mem, *state, name.data(), flags);
     if (!uid)
         return RET_ERROR(uid.error());
     return *uid;

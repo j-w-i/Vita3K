@@ -32,6 +32,7 @@ struct MemState;
 #include <mutex>
 #include <optional>
 #include <utility>
+#include <vector>
 
 struct KernelState;
 
@@ -264,6 +265,10 @@ public:
     // The open flags an open may ask for, and the capability bits an opener must have
     SceUInt32 open_flags = 0;
     std::array<SceUInt32, 8> capabilities{};
+    // The blocks opened from this one, with a null place for each that was closed, and the block this one
+    // was opened from until that is freed. Guarded by the mutex of the SysmemState, whose list has them all.
+    std::vector<MemBlock *> opened;
+    MemBlock *original = nullptr;
 };
 
 using MemBlockRef = Ref<MemBlock>;
@@ -304,8 +309,7 @@ private:
 
 struct SysmemState {
     std::mutex mutex;
-    // The blocks that own their pages, by base address. An opened block isn't here, it has the address
-    // of its original.
+    // The blocks by base address. An opened block is only here when it has a range of its own.
     std::map<Address, MemBlockRef> blocks;
 
     // The bytes the blocks take from each physical part
@@ -352,10 +356,11 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
 // Gives the app a UID for a block. An openable block gets DUPLICATE_NAME and no UID when an openable
 // object has its name.
 SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
-// Opens the openable block with this name, which gives the app the UID of a new block at the address
-// of the original, with flags MEMBLOCK_OPEN_RO or MEMBLOCK_OPEN_RW. It has no pages of its own, so it
-// takes no memory and its free leaves the original as it is. Gives the error that stopped it.
-std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags);
+// Opens the openable block with this name, which gives the app the UID of a new block, with flags
+// MEMBLOCK_OPEN_RO or MEMBLOCK_OPEN_RW. It shows the pages of the original at a range of its own, so it
+// takes no memory and its free leaves the original as it is. On a host that can't show them twice it has
+// the address of the original. Gives the error that stopped it.
+std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, MemState &mem, SysmemState &state, std::string_view name, SceUInt32 flags);
 // Takes a lock ref on the block the app has this UID for, or gives the find's error
 std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid);
 // Takes a lock ref on the block that holds addr, also one the app has no UID for. Nothing for an

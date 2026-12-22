@@ -1432,12 +1432,7 @@ static void remove_mapping(EmuEnvState &emuenv, std::vector<MemoryMapInfo>::iter
     if (mapping->heap == GpuHeap::Memory) {
         // this memory range may contain trapped region, so untrap everything to make sure
         // we don't run into issues later
-        // TODO: call a mem function to invalidate the range instead
-        uint8_t *addr_start = Ptr<uint8_t>(base).get(emuenv.mem);
-        for (volatile uint8_t *addr = addr_start; addr < addr_start + size; addr += emuenv.mem.host_page_size) {
-            // this should cause a read and a write
-            *addr = *addr;
-        }
+        end_protections(emuenv.mem, base, size);
 
         if (emuenv.renderer->features.enable_memory_mapping && size > 0)
             renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, base);

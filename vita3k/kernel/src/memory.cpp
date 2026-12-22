@@ -221,18 +221,26 @@ static std::expected<Address, SceInt32> place_cdram_block(SysmemState &state, Me
     return std::unexpected(fixed_base ? SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS : SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM);
 }
 
-// What a kernel call may do for the app with the pages of a block of the type. A type with no write
-// access is read only, also a block for code with the VM domain open. The host keeps the pages
-// writable, so the app's own code still writes a block for code.
-static MemPerm guest_perm(SceUInt32 type) {
+// Maps size bytes of a block of the type at address to the app. A kernel call may only read a type with
+// no write access for the app, also a block for code with the VM domain open. The app's own code writes a
+// block for code all the same, since Vita3K doesn't tell when the domain is closed, but its stores to
+// any other read only block fault. Code only runs from a block for code.
+static void map_pages(MemState &mem, SceUInt32 type, Address address, SceSize size) {
     const SceUInt32 access = (type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT;
-    return access & SCE_KERNEL_MEMORY_ACCESS_W ? MemPerm::ReadWrite : MemPerm::ReadOnly;
+    const MemPerm perm = access & SCE_KERNEL_MEMORY_ACCESS_W ? MemPerm::ReadWrite : MemPerm::ReadOnly;
+    uint8_t flags = 0;
+    if (!(access & SCE_KERNEL_MEMORY_ACCESS_X)) {
+        flags = PAGE_NO_EXECUTE;
+        if (!(access & SCE_KERNEL_MEMORY_ACCESS_W))
+            flags |= PAGE_STORE_FAULTS;
+    }
+    map_to_guest(mem, address, size, perm, flags);
 }
 
 // Takes the range of a block of the row's type at fixed_base, or else at the lowest address of its
 // partition that is a multiple of alignment and of the biggest power of two in its size, up to 1 MiB,
-// when its part has charge bytes free, with the state's mutex held
-static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState &mem, std::string_view name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize charge) {
+// when its part has charge bytes free, with the state's mutex held. An opened block gets no memory.
+static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState &mem, std::string_view name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize charge, bool has_memory = true) {
     const PhyMemPart part = part_of(info);
     const bool has_pages = part == PhyMemPart::Other || charge <= free_size(state, part);
     // The CDRAM units are counted before anything else
@@ -268,7 +276,7 @@ static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState
             continue;
         if (needed < size || !has_pages)
             return std::unexpected(SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE);
-        return allocate_at_locked(mem, run + pad, size, name);
+        return allocate_at_locked(mem, run + pad, size, name, has_memory);
     }
     return std::unexpected(SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS);
 }
@@ -310,7 +318,7 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
         return std::unexpected(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     }
     // The extra bytes stay with no pages for the app
-    map_to_guest(mem, *base + extra_low, mapped_size, guest_perm(info.type));
+    map_pages(mem, info.type, *base + extra_low, mapped_size);
     const MemBlockRef block = MemBlockRef::make(name, info.type, part, *base, size, extra_low, extra_high);
     if (phycont)
         block->attr |= MEMBLOCK_ATTR_PHYCONT;
@@ -331,7 +339,9 @@ std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &s
     const auto base = place_block(state, mem, name, info, size, 0, fixed_base, 0);
     if (!base)
         return std::unexpected(base.error());
-    map_to_guest(mem, *base, size, guest_perm(info.type));
+    // The caller says what its code may do with the pages, so none of it faults until then
+    const bool writable = info.type & (SCE_KERNEL_MEMORY_ACCESS_W << MEMBLOCK_TYPE_USER_ACCESS_SHIFT);
+    map_to_guest(mem, *base, size, writable ? MemPerm::ReadWrite : MemPerm::ReadOnly);
     const MemBlockRef block = MemBlockRef::make(name, info.type, part_of(info), *base, size, 0, 0);
     list_block(state, block);
     return block;
@@ -344,7 +354,7 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
     const Address base = allocate(mem, partition.base, partition.size, size, GUEST_PAGE_SIZE, name);
     if (!base)
         return nullptr;
-    map_to_guest(mem, base, size, MemPerm::ReadOnly);
+    map_pages(mem, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, base, size);
     const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0, 0);
     // An app opens it by its name
     block->openable = true;
@@ -368,7 +378,7 @@ static bool has_open_capability(const KernelState &kernel, unsigned int bit) {
     return kernel.self_auth_info && has_self_capability(*kernel.self_auth_info, bit);
 }
 
-std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags) {
+std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, MemState &mem, SysmemState &state, std::string_view name, SceUInt32 flags) {
     // Under the state's mutex, so the original keeps its UID until the opened block has one
     const std::lock_guard<std::mutex> guard(state.mutex);
     const Ref<KernelObject> object = kernel.objects.find_openable(name);
@@ -415,21 +425,64 @@ std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemSta
 
     char client_name[SCE_UID_NAMELEN + 1];
     const auto name_end = fmt::format_to_n(client_name, SCE_UID_NAMELEN, "SceClient:{}", name).out;
-    const MemBlockRef client = MemBlockRef::make(std::string_view(client_name, name_end), info->type, PhyMemPart::Other, original->vbase, original->size, original->extra_low, original->extra_high);
+    // Its own range of the original's size, which shows the original's pages
+    const auto base = place_block(state, mem, std::string_view(client_name, name_end), *info, original->size, 0, 0, 0, false);
+    if (!base)
+        return std::unexpected(base.error());
+    const bool has_range = alias_memory(mem, original->mapped_base(), original->mapped_size(), *base + original->extra_low);
+    // Where the host can't show the pages twice, the opened block has the address and the access of its
+    // original
+    if (!has_range)
+        deallocate(mem, *base);
+    const MemBlockRef client = MemBlockRef::make(std::string_view(client_name, name_end), info->type, PhyMemPart::Other, has_range ? *base : original->vbase, original->size, original->extra_low, original->extra_high);
+    if (has_range) {
+        map_pages(mem, client->type, client->mapped_base(), client->mapped_size());
+        list_block(state, client);
+        client->original = original.get();
+        // The first free place of the original's list
+        const auto place = std::ranges::find(original->opened, nullptr);
+        if (place == original->opened.end())
+            original->opened.push_back(client.get());
+        else
+            *place = client.get();
+    }
     return kernel.objects.add(client, kernel.get_next_uid());
 }
 
-// Whether the block is the one listed at its base, with the state's mutex held. That is a block with
-// pages of its own that wasn't freed yet, so not an opened block.
+// Whether the block is the one listed at its base, with the state's mutex held. That is a block with a
+// range of its own that wasn't freed yet.
 static bool is_listed(const SysmemState &state, const MemBlock &block) {
     const auto it = state.blocks.find(block.vbase);
     return it != state.blocks.end() && it->second.get() == &block;
+}
+
+// The places of an original's list of opened blocks that its free looks at
+static constexpr size_t FREED_OPEN_PLACES = 32;
+
+// Takes the pages of the blocks opened from a listed block away from the app, as the free of the original
+// does, with the state's mutex held. The kernel goes through as many places of its list as it has opened
+// blocks, but the list can have free places in between, so the last ones keep their pages.
+static void end_opened_blocks(MemState &mem, MemBlock &original) {
+    size_t left = original.opened.size() - std::ranges::count(original.opened, nullptr);
+    left = std::min(left, FREED_OPEN_PLACES);
+    for (size_t i = 0; i < original.opened.size(); i++) {
+        MemBlock *const opened = original.opened[i];
+        if (!opened)
+            continue;
+        opened->original = nullptr;
+        if (i < left)
+            unmap_from_guest(mem, opened->mapped_base(), opened->mapped_size());
+    }
+    original.opened.clear();
 }
 
 // Frees a listed block's pages and gives back what it took, with the state's mutex held
 static void unlist_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {
     if (!is_listed(state, *block))
         return;
+    end_opened_blocks(mem, *block);
+    if (block->original)
+        std::ranges::replace(block->original->opened, block.get(), nullptr);
     state.blocks.erase(block->vbase);
     deallocate(mem, block->vbase);
     if (block->vbase - GAME_CDRAM_VBASE < GAME_CDRAM_PART_SIZE)
@@ -507,7 +560,7 @@ void unmap_block(KernelState &kernel, MemState &mem, SysmemState &state, const M
         const std::lock_guard<std::mutex> guard(state.mutex);
         if (!(block.attr & MEMBLOCK_ATTR_MAPPED))
             return;
-        // The pages at the address of an opened block are its original's, and they stay
+        // An opened block with no range of its own is at the pages of its original, and they stay
         if (is_listed(state, block))
             unmap_from_guest(mem, block.mapped_base(), block.mapped_size());
         block.attr &= ~MEMBLOCK_ATTR_MAPPED;
@@ -524,7 +577,7 @@ void map_block(MemState &mem, SysmemState &state, const MemBlockLock &lock) {
     if (!block.uid || (block.attr & MEMBLOCK_ATTR_MAPPED))
         return;
     if (is_listed(state, block))
-        map_to_guest(mem, block.mapped_base(), block.mapped_size(), guest_perm(block.type));
+        map_pages(mem, block.type, block.mapped_base(), block.mapped_size());
     block.attr |= MEMBLOCK_ATTR_MAPPED;
 }
 
@@ -561,8 +614,12 @@ SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &stat
             return SCE_KERNEL_ERROR_INVALID_UID;
         // The app's UID goes even when a lock ref keeps the block
         (*block)->uid = 0;
-        if ((*block)->lock_ref)
+        if ((*block)->lock_ref) {
+            // It stays, but the blocks opened from it lose its pages
+            if (is_listed(state, **block))
+                end_opened_blocks(mem, **block);
             return SCE_KERNEL_ERROR_BLOCK_IN_USE;
+        }
         unlist_block(mem, state, *block);
     }
     // A thread that ran code from the block doesn't keep it
