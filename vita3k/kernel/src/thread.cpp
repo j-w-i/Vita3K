@@ -185,7 +185,8 @@ bool ThreadState::stop_before_wait(std::unique_lock<std::mutex> &guard) {
 }
 
 void ThreadState::hold_off_core() {
-    if (!off_queue && kernel.scheduler.take_off(sched))
+    // At the end of a HostWait it may hold host locks, so it gets its core and stops after its call
+    if (!off_queue && !host_waiting && kernel.scheduler.take_off(sched))
         off_queue = true;
 }
 
@@ -849,9 +850,9 @@ ThreadState::HostWait::~HostWait() {
         return;
     std::unique_lock<std::mutex> lock(thread.thread_mutex);
     Waitable::end_wait(thread, SCE_KERNEL_OK);
-    thread.host_waiting = false;
     // Not sleep(), since a ForVM suspend must not stop the thread here with the host locks it holds
     thread.take_core(lock);
+    thread.host_waiting = false;
     thread.switch_in();
 }
 
