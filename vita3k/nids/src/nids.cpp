@@ -23,7 +23,7 @@
 #undef NID
 #undef VAR_NID
 
-const char *import_name(uint32_t nid) {
+static const char *find_import_name(uint32_t nid) {
     switch (nid) {
 #define VAR_NID(name, nid) \
     case nid:              \
@@ -35,6 +35,15 @@ const char *import_name(uint32_t nid) {
 #undef NID
 #undef VAR_NID
     default:
-        return "UNRECOGNISED";
+        return nullptr;
     }
+}
+
+const char *import_name(uint32_t nid) {
+    const char *const name = find_import_name(nid);
+    return name ? name : "UNRECOGNISED";
+}
+
+bool has_import_name(uint32_t nid) {
+    return find_import_name(nid);
 }

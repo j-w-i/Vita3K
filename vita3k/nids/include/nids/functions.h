@@ -20,3 +20,6 @@
 #include <cstdint>
 
 const char *import_name(uint32_t nid);
+
+// Whether the NID is one of the list, which has a function or a variable for each
+bool has_import_name(uint32_t nid);

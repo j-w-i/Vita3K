@@ -177,14 +177,21 @@ static void unload_var_imports(const ImportEntry &import, KernelState &kernel, c
 
 // A stub that no library is linked to calls the HLE function of its NID
 static bool is_unlinked(const uint32_t *stub) {
-    return stub[0] == arm::ARM_SVC && stub[1] == arm::ARM_MOV_PC_LR;
+    return arm::is_import_call(stub);
 }
 
 // Points an import stub at a function, or at the HLE function of its NID for address 0
 static void write_stub(uint32_t *stub, uint32_t nid, Address address) {
     if (!address) {
-        stub[0] = arm::ARM_SVC; // Call our interrupt hook.
-        stub[1] = arm::ARM_MOV_PC_LR; // Return to the caller.
+        if (has_import_name(nid)) {
+            stub[0] = arm::ARM_SVC; // Call our interrupt hook.
+            stub[1] = arm::ARM_MOV_PC_LR; // Return to the caller.
+        } else {
+            // No HLE function has this NID, so the stub starts like one the Vita leaves unlinked.
+            // The call then only logs that the function is missing.
+            stub[0] = arm::ARM_UNLINKED_STUB;
+            stub[1] = arm::ARM_SVC_RETURN;
+        }
         stub[2] = nid; // Our interrupt hook will read this.
     } else {
         stub[0] = arm::encode_arm_inst(arm::Instruction::MOVW, static_cast<uint16_t>(address), arm::REG_IP);

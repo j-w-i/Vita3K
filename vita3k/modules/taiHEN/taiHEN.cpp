@@ -161,11 +161,6 @@ static Address decode_lle_stub_target(const uint32_t *stub) {
     return (static_cast<Address>(hi) << 16) | lo;
 }
 
-// Check if a stub is an SVC (HLE) stub: svc #0; mov pc, lr; NID
-static bool is_svc_stub(const uint32_t *stub) {
-    return stub[0] == arm::ARM_SVC && stub[1] == arm::ARM_MOV_PC_LR;
-}
-
 // A NID names a function, not a library, so prefer the library-keyed export when we know the library.
 static Address find_export_address(KernelState &kernel, uint32_t library_nid, uint32_t func_nid) {
     if (library_nid) {
@@ -238,7 +233,7 @@ static SceUID create_hook(EmuEnvState &emuenv, TaihenState *state, SceUID thread
 
     // Determine what the "original function" address is
     Address original_func;
-    if (is_svc_stub(stub)) {
+    if (arm::is_import_call(stub)) {
         // HLE: the SVC stub IS the function entry. We copy it as trampoline.
         original_func = 0; // Will be set to trampoline_addr below
     } else {
@@ -258,7 +253,7 @@ static SceUID create_hook(EmuEnvState &emuenv, TaihenState *state, SceUID thread
     trampoline[2] = stub[2];
 
     // For SVC stubs, the trampoline IS the original function
-    if (is_svc_stub(stub)) {
+    if (arm::is_import_call(stub)) {
         original_func = trampoline_addr;
     }
 
@@ -468,7 +463,7 @@ static SceUID create_export_hook(EmuEnvState &emuenv, TaihenState *state, SceUID
     for (auto it = range.first; it != range.second; ++it) {
         Address stub_addr = it->second.entry_address;
         uint32_t *stub = Ptr<uint32_t>(stub_addr).get(emuenv.mem);
-        if (!is_svc_stub(stub)) {
+        if (!arm::is_import_call(stub)) {
             Address current = decode_lle_stub_target(stub);
             if (current == original_addr) {
                 write_arm_stub(stub, hook_func);
@@ -739,7 +734,7 @@ EXPORT(int, taiHookRelease, SceUID tai_uid, uint32_t hook_ref) {
             auto range = emuenv.kernel.func_binding_infos.equal_range(hook->func_nid);
             for (auto bi = range.first; bi != range.second; ++bi) {
                 uint32_t *stub = Ptr<uint32_t>(bi->second.entry_address).get(emuenv.mem);
-                if (!is_svc_stub(stub)) {
+                if (!arm::is_import_call(stub)) {
                     Address current = decode_lle_stub_target(stub);
                     if (current == hook->hook_func) {
                         write_arm_stub(stub, original_addr);
@@ -1299,7 +1294,7 @@ static void apply_plugin_hle_overrides(EmuEnvState &emuenv, KernelModule &module
             const uint32_t nid = functions.nids[i];
             // An SVC stub is ARM code, so a Thumb or null entry is never one
             const Address entry = functions.entries[i].address();
-            if (!has_hle_implementation(nid) || (entry && !(entry & 1) && is_svc_stub(Ptr<uint32_t>(entry).get(emuenv.mem))))
+            if (!has_hle_implementation(nid) || (entry && !(entry & 1) && arm::is_import_call(Ptr<uint32_t>(entry).get(emuenv.mem))))
                 continue;
             // svc #0, mov pc, lr and the NID
             const Address stub_addr = alloc(emuenv.mem, 12, "kubridge_hle_override");

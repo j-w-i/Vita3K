@@ -67,6 +67,10 @@ inline constexpr uint32_t THUMB_MOVT = 0xF2C00000U;
 inline constexpr uint32_t THUMB_BLX_IMM = 0xF000C000U;
 inline constexpr uint32_t ARM_BKPT = 0xE1200070U;
 inline constexpr uint32_t ARM_SVC = 0xEF000000U;
+// An import call that returns to lr by itself, with no instruction after it
+inline constexpr uint32_t ARM_SVC_RETURN = ARM_SVC | 1;
+// SUB ip, pc, #8, which starts an import stub that is linked to nothing
+inline constexpr uint32_t ARM_UNLINKED_STUB = 0xE24FC008U;
 inline constexpr uint32_t ARM_MOV_IMM = 0xE3A00000U;
 inline constexpr uint32_t ARM_MOVW = 0xE3000000U;
 inline constexpr uint32_t ARM_MOVT = 0xE3400000U;
@@ -95,5 +99,10 @@ enum class Instruction : uint8_t {
 uint32_t encode_arm_inst(Instruction type, uint32_t immed, uint16_t reg);
 // Returns 0 for SYSCALL
 uint32_t encode_thumb_inst(Instruction type, uint32_t immed, uint16_t reg);
+
+// Whether the ARM code of an import stub calls the HLE function of the NID in its third word
+inline bool is_import_call(const uint32_t *stub) {
+    return (stub[0] == ARM_SVC && stub[1] == ARM_MOV_PC_LR) || (stub[0] == ARM_UNLINKED_STUB && stub[1] == ARM_SVC_RETURN);
+}
 
 } // namespace arm

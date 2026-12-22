@@ -36,6 +36,8 @@ class DynarmicCPU : public CPUState {
     bool log_mem = false;
     bool log_code = false;
     bool cpu_opt;
+    // The last SVC was the return kind
+    bool import_returns = false;
 
     std::unique_ptr<Dynarmic::A32::Jit> make_jit();
 

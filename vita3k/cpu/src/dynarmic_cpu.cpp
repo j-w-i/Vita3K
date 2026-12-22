@@ -282,7 +282,8 @@ public:
         }
     }
 
-    void CallSVC(uint32_t) override {
+    void CallSVC(uint32_t number) override {
+        cpu.import_returns = number == (arm::ARM_SVC_RETURN & 0xFFFFFF);
         cpu.jit->HaltExecution(HALT_IMPORT);
     }
 
@@ -336,12 +337,18 @@ GuestExit DynarmicCPU::run(RunMode mode) {
             reason = jit->Run();
         } while (reason == Dynarmic::HaltReason::Step || reason == Dynarmic::HaltReason::CacheInvalidation);
     }
-    // The NID is the word after the SVC. A stepped SVC reports the debugger stop with it.
+    // The NID is the word after the SVC and its return instruction. A stepped SVC reports the debugger stop with it.
     // A fault comes first, since the code up to an import ran on with the access left out
     if (Dynarmic::Has(reason, HALT_FAULT))
         return { GuestExit::Kind::fault };
-    if (Dynarmic::Has(reason, HALT_IMPORT))
-        return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
+    if (Dynarmic::Has(reason, HALT_IMPORT)) {
+        const uint32_t pc = get_pc();
+        const uint32_t nid = *Ptr<uint32_t>(import_returns ? pc : pc + arm::ARM_INSTRUCTION_SIZE).get(mem);
+        // The return kind has no instruction that returns
+        if (import_returns)
+            set_pc(get_lr());
+        return { GuestExit::Kind::import, nid, step };
+    }
     // A run that halted stopped at the return address, and a step never returns
     if (!step && Dynarmic::Has(reason, HALT_RETURN))
         return { GuestExit::Kind::returned, get_reg(0) };
