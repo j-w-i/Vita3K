@@ -358,11 +358,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
             glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
         }
         if (context.record.is_maskupdate) {
-            sync_depth_data(renderer, context.record);
-            sync_stencil_data(context.record, mem);
-            // sync_stencil_data writes every stencil bit, restore the write masks
-            sync_stencil_func(context, context.record, true);
-            sync_stencil_func(context, context.record, false);
+            // the scene goes on with the depth and stencil it has drawn so far
+            glEnable(GL_DEPTH_TEST);
+            glEnable(GL_STENCIL_TEST);
             glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
         }
 
