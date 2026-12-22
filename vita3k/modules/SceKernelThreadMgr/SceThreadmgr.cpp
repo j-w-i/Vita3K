@@ -906,12 +906,15 @@ EXPORT(SceInt32, _sceKernelGetSemaInfo, SceUID semaId, Ptr<SceKernelSemaInfo> pI
 // The four cores are active, and a syscall gets the mask in the bits of the affinity masks
 constexpr SceUInt32 SYSTEM_ACTIVE_CPU_MASK = 0xF << 16;
 
-// The counters of each core stay 0, since Vita3K counts neither thread switches nor idle time
-static SceInt32 system_info(Ptr<SceKernelSystemInfo> user_info, SceKernelSystemInfo &info) {
+// The counters of the system's core stay 0, since no thread of the app runs there
+static SceInt32 system_info(const KernelState &kernel, Ptr<SceKernelSystemInfo> user_info, SceKernelSystemInfo &info) {
     if (const SceInt32 error = check_info(user_info, info))
         return error;
     SceKernelSystemInfo full{};
     full.activeCpuMask = SYSTEM_ACTIVE_CPU_MASK;
+    const auto cores = kernel.scheduler.cores_snapshot();
+    for (size_t i = 0; i < cores.size(); ++i)
+        full.cpuInfo[i] = { cores[i].idle_time, cores[i].idle_ends, cores[i].switches };
     fill_info(info, full);
     return SCE_KERNEL_OK;
 }
@@ -922,7 +925,7 @@ EXPORT(SceInt32, _sceKernelGetSystemInfo, Ptr<SceKernelSystemInfo> pInfo, Ptr<co
     SceSize size = 0;
     if (const SceInt32 error = copy_info_in(emuenv.mem, pInfo, pOpt, info, size))
         return RET_ERROR(error);
-    const SceInt32 result = copy_info_out(emuenv.mem, pInfo, info, size, system_info(pInfo, info));
+    const SceInt32 result = copy_info_out(emuenv.mem, pInfo, info, size, system_info(emuenv.kernel, pInfo, info));
     return result < 0 ? RET_ERROR(result) : result;
 }
 
@@ -1073,18 +1076,22 @@ EXPORT(SceInt32, _sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadIn
     return result < 0 ? RET_ERROR(result) : result;
 }
 
-// Fills only the caller's core, the other entries keep what the caller passed since Vita3K doesn't know what those cores run
+// The entry of a core that runs none of the app's threads keeps what the caller passed
 EXPORT(SceInt32, _sceKernelGetThreadRunStatus, SceKernelThreadRunStatus *status, const SceSize *size) {
     TRACY_FUNC(_sceKernelGetThreadRunStatus, status, size);
     if (!status || !size)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     if (*size > sizeof(*status))
         return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-    const SceKernelThreadInfo info = emuenv.kernel.get_thread(thread_id)->info();
+    const SceUID process_id = emuenv.kernel.get_thread(thread_id)->info().processId;
     SceKernelThreadRunStatus record{};
     memcpy(&record, status, *size);
     record.size = sizeof(record);
-    record.cpuInfo[info.lastExecutedCpuId] = { info.processId, thread_id, info.currentPriority };
+    const auto cores = emuenv.kernel.scheduler.cores_snapshot();
+    for (size_t i = 0; i < cores.size(); ++i) {
+        if (cores[i].thread)
+            record.cpuInfo[i] = { process_id, cores[i].thread, cores[i].priority };
+    }
     memcpy(status, &record, *size);
     return SCE_KERNEL_OK;
 }

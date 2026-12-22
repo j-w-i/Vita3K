@@ -17,6 +17,8 @@
 
 #include <module/module.h>
 
+#include <kernel/thread/scheduler.h>
+
 EXPORT(int, sceKernelGetCpuId) {
-    return UNIMPLEMENTED();
+    return Scheduler::calling_cpu();
 }

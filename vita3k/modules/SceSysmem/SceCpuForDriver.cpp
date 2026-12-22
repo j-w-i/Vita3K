@@ -17,6 +17,8 @@
 
 #include <module/module.h>
 
+#include <kernel/thread/scheduler.h>
+
 #include <kernel/state.h>
 #include <kernel/types.h>
 
@@ -378,7 +380,7 @@ EXPORT(int, ksceKernelCpuEnableInterrupts) {
 }
 
 EXPORT(int, ksceKernelCpuGetCpuId) {
-    return UNIMPLEMENTED();
+    return Scheduler::calling_cpu();
 }
 
 EXPORT(int, ksceKernelCpuIsVaddrMapped) {
