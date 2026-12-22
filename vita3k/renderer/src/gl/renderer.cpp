@@ -52,6 +52,7 @@
 #include <map>
 #include <mutex>
 #include <string_view>
+#include <vector>
 
 namespace renderer::gl {
 
@@ -1193,10 +1194,13 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             glBindTexture(GL_TEXTURE_2D, screen_renderer.get_resident_texture());
 
             // Maybe a victim of surface locking (early from client GXM) when no frame yet renders!
-            const auto pixels = display_frame.base.cast<void>().get(mem);
+            // The app may also have freed the framebuffer the display shows, which is black then
+            std::vector<uint8_t> pixels(static_cast<size_t>(display_frame.pitch) * display_frame.image_size.y * 4);
+            if (!read_guest(mem, pixels.data(), display_frame.base.address(), static_cast<uint32_t>(pixels.size())))
+                std::ranges::fill(pixels, 0);
 
             glPixelStorei(GL_UNPACK_ROW_LENGTH, display_frame.pitch);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, display_frame.image_size.x, display_frame.image_size.y, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, display_frame.image_size.x, display_frame.image_size.y, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);

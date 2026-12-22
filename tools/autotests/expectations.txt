@@ -1233,7 +1233,7 @@ wake_ready_areas                skip     # timing, a busy host ends its short de
 wake_spread                     pass
 wake_target_core                pass
 wake_waker_core                 skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
-waker_vfp_fill                  fail     # a simple event set that wakes a better waiter with a timeout leaves d0 and d1, which the Vita clears
+waker_vfp_fill                  pass
 waker_vfp_fill_more             pass
 wrapper_out_zero                pass
 wrong_handles                   pass

@@ -1313,7 +1313,9 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 
             // copy surface to staging buffer
             const uint32_t texture_data_size = frame.pitch * frame.image_size.y * 4;
-            memcpy(screen_renderer.vita_surface_staging_info.pMappedData, frame.base.get(mem), texture_data_size);
+            // The app may have freed the framebuffer the display shows, which is black then
+            if (!read_guest(mem, screen_renderer.vita_surface_staging_info.pMappedData, frame.base.address(), texture_data_size))
+                memset(screen_renderer.vita_surface_staging_info.pMappedData, 0, texture_data_size);
 
             // copy staging buffer to image
             auto &cmd_buffer = screen_renderer.current_cmd_buffer;
