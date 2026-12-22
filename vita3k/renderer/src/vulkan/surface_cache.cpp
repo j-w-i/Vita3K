@@ -778,7 +778,11 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     uint32_t start_sourced_line = static_cast<uint32_t>((data_delta / stride_bytes) * state.res_multiplier);
     uint32_t start_x = static_cast<uint32_t>((data_delta % stride_bytes) / bytes_per_pixel_requested * state.res_multiplier);
 
-    if (static_cast<uint16_t>(start_sourced_line + height) > info.height)
+    // the texture starts in the padding of the surface, nothing of it was rendered
+    if (start_sourced_line >= info.height || (bytes_per_pixel_requested == bytes_per_pixel_in_store && start_x >= info.width))
+        return std::nullopt;
+
+    if (start_sourced_line + height > info.height)
         LOG_WARN_ONCE("Trying to use texture partially in the surface cache");
 
     // We should be able to use this texture, so set it as mru
@@ -847,7 +851,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
 
         // Look in cast cache and grab one. The cache really does not store immediate grab on now, but rather to reduce the synchronization in the pipeline (use different texture)
         for (size_t i = 0; i < casted_vec.size();) {
-            if ((casted_vec[i].cropped_height == height) && (casted_vec[i].cropped_width == width) && (casted_vec[i].cropped_y == start_sourced_line) && (casted_vec[i].cropped_x == start_x) && (casted_vec[i].format == base_format)) {
+            if ((casted_vec[i].cropped_height == height) && (casted_vec[i].cropped_width == width) && (casted_vec[i].cropped_y == start_sourced_line) && (casted_vec[i].cropped_x == start_x) && (casted_vec[i].format == base_format)
+                && (casted_vec[i].texture.format == vk_format) && (casted_vec[i].swizzle == swizzle)) {
                 casted = &casted_vec[i];
 
                 if (casted->scene_timestamp == scene_timestamp) {
@@ -872,8 +877,9 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
 
         // the texture keeps its content between scenes, so only what was drawn since needs a copy
         const bool image_to_image = bytes_per_pixel_requested == bytes_per_pixel_in_store;
-        const int32_t copy_width = static_cast<int32_t>(std::min<uint32_t>(width, info.width));
-        const int32_t copy_height = static_cast<int32_t>(std::min<uint32_t>(height, info.height));
+        const int32_t copy_width = static_cast<int32_t>(image_to_image ? std::min<uint32_t>(width, info.width - start_x) : width);
+        // the texture can go past the end of the surface
+        const int32_t copy_height = static_cast<int32_t>(std::min<uint32_t>(height, info.height - start_sourced_line));
         int32_t part_x0 = 0, part_y0 = 0, part_x1 = copy_width, part_y1 = copy_height;
         bool partial_copy = false;
         if (casted && casted->valid && image_to_image) {
@@ -920,7 +926,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 .cropped_y = start_sourced_line,
                 .cropped_width = width,
                 .cropped_height = height,
-                .format = base_format
+                .format = base_format,
+                .swizzle = swizzle
             };
             casted->texture.width = width;
             casted->texture.height = height;
@@ -1005,7 +1012,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 .imageOffset = { 0,
                     static_cast<int32_t>(start_sourced_line),
                     0 },
-                .imageExtent = { info.width, height, 1 }
+                .imageExtent = { info.width, static_cast<uint32_t>(copy_height), 1 }
             };
             cmd_buffer.copyImageToBuffer(info.texture.image, vk::ImageLayout::eGeneral, casted->transition_buffer.buffer, copy_image_buffer);
 
@@ -1027,7 +1034,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 .setBufferOffset(start_x * bytes_per_pixel_requested)
                 .setBufferRowLength(dst_pixel_stride)
                 .setImageOffset({ 0, 0, 0 })
-                .setImageExtent({ width, height, 1 });
+                .setImageExtent({ width, static_cast<uint32_t>(copy_height), 1 });
             cmd_buffer.copyBufferToImage(casted->transition_buffer.buffer, casted->texture.image, vk::ImageLayout::eTransferDstOptimal, copy_image_buffer);
         }
         if (casted->mip_view) {
@@ -1763,11 +1770,10 @@ void VKSurfaceCache::perform_post_surface_sync(const MemState &mem, ColorSurface
     if (format_need_additional_memory(surface->format)) {
         // special case, use a custom function
         const bool is_swizzle_identity = surface->swizzle.r == vk::ComponentSwizzle::eR;
-        if (!surface->sws_context) {
-            const AVPixelFormat dst_fmt = is_swizzle_identity ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_BGR24;
-            surface->sws_context = sws_getContext(surface->original_width, surface->original_height, AV_PIX_FMT_RGB0, surface->original_width, surface->original_height, dst_fmt, 0, nullptr, nullptr, nullptr);
-            assert(surface->sws_context != nullptr);
-        }
+        const AVPixelFormat dst_fmt = is_swizzle_identity ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_BGR24;
+        // the entry can be reused by a surface of another size or swizzle, the context is only made again then
+        surface->sws_context = sws_getCachedContext(surface->sws_context, surface->original_width, surface->original_height, AV_PIX_FMT_RGB0, surface->original_width, surface->original_height, dst_fmt, 0, nullptr, nullptr, nullptr);
+        assert(surface->sws_context != nullptr);
 
         int src_stride = pixel_stride * 4;
         int dst_stride = pixel_stride * 3;
