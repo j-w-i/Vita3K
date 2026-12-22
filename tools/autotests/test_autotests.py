@@ -26,7 +26,9 @@ OUTPUT_DIR = Path("ux0/data/vita-autotests/output")
 FIRMWARE_PARTITIONS = ("os0", "vs0", "sa0", "pd0")
 
 VITA3K = os.environ.get("VITA3K", "Vita3K")
-VITA3K_ARGS = shlex.split(os.environ.get("VITA3K_ARGS", ""))
+# The expected outcomes are those of the exact thread scheduler, which is off by default. A
+# --core-per-thread in VITA3K_ARGS comes later, so it turns it off again.
+VITA3K_ARGS = ["--share-cores", *shlex.split(os.environ.get("VITA3K_ARGS", ""))]
 TIMEOUT = int(os.environ.get("TIMEOUT", "60"))
 
 

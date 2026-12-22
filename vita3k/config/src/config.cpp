@@ -432,7 +432,7 @@ ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths,
     std::vector<std::string> lle_modules{};
     config->add_option("--lle-modules,-m", lle_modules, "Load given (decrypted) OS modules from disk.\nSeparate by commas to specify multiple modules. Full path and extension should not be included, the following are assumed: vs0:sys/external/<name>.suprx\nExample: --lle-modules libscemp4,libngs")
         ->group("Modules");
-    config->add_flag("--core-per-thread", command_line.core_per_thread, "Run every thread of the app as if it had a CPU core of its own, instead of sharing the three cores of a PS Vita by priority. Less accurate, for apps that the exact scheduling breaks or slows down.");
+    config->add_flag("--core-per-thread,!--share-cores", command_line.core_per_thread, "Run every thread of the app as if it had a CPU core of its own, which is the default. --share-cores turns it off: the threads then share the three cores of a PS Vita by priority and affinity mask, as on the console. That is more accurate, but not tested with many games yet.");
     config->add_option("--log-level,-l", command_line.log_level, "Logging level:\nTRACE = 0\nDEBUG = 1\nINFO = 2\nWARN = 3\nERROR = 4\nCRITICAL = 5\nOFF = 6")
         ->check(CLI::Range( 0, 6 ))->group("Logging");
     config->add_flag("--log-active-shaders", command_line.log_active_shaders, "Log Active Shaders")
