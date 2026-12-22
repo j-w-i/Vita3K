@@ -118,6 +118,86 @@ TEST(HostNames, SeesAChangeOfAnOldDirectory) {
     EXPECT_EQ(names.find(host.path, host.path / "Dir/TWO"), host.path / "Dir/TWO");
 }
 
+TEST(HostNames, KeepsTheListingOverItsOwnChanges) {
+    const HostDirectory host;
+    host.add_file("Dir/One");
+    if (fs::exists(host.path / "dir"))
+        GTEST_SKIP() << "The host finds any letter case itself";
+    const fs::path dir = host.path / "Dir";
+    HostNames names;
+    const auto find = [&](const char *name) { return names.find(host.path, dir / name); };
+    EXPECT_EQ(find("TWO"), dir / "TWO");
+    {
+        const HostNames::Change change(names, dir / "Two");
+        host.add_file("Dir/Two");
+    }
+    EXPECT_EQ(find("TWO"), dir / "Two");
+    EXPECT_EQ(find("ONE"), dir / "One");
+
+    // An entry that comes behind the back of a kept listing, with the time put back, isn't seen, so
+    // this tells that the directory isn't listed again
+    const auto modified = fs::last_write_time(dir);
+    host.add_file("Dir/Hidden");
+    fs::last_write_time(dir, modified);
+    EXPECT_EQ(find("HIDDEN"), dir / "HIDDEN");
+
+    // A change of something else between two own ones is seen
+    host.add_file("Dir/Three");
+    {
+        const HostNames::Change change(names, dir / "Four/");
+        fs::create_directory(dir / "Four");
+    }
+    EXPECT_EQ(find("THREE"), dir / "Three");
+    EXPECT_EQ(find("HIDDEN"), dir / "Hidden");
+    EXPECT_EQ(find("FOUR"), dir / "Four");
+
+    {
+        const HostNames::Change old_change(names, dir / "Two");
+        const HostNames::Change new_change(names, dir / "Five");
+        fs::rename(dir / "Two", dir / "Five");
+    }
+    EXPECT_EQ(find("TWO"), dir / "TWO");
+    EXPECT_EQ(find("FIVE"), dir / "Five");
+    {
+        // A change that fails leaves the listing as it was
+        const HostNames::Change change(names, dir / "Six");
+    }
+    EXPECT_EQ(find("SIX"), dir / "SIX");
+}
+
+TEST(HostNames, RenamesInANewDirectory) {
+    const HostDirectory host;
+    host.add_file("Dir/One");
+    if (fs::exists(host.path / "dir"))
+        GTEST_SKIP() << "The host finds any letter case itself";
+    const fs::path dir = host.path / "Dir";
+    HostNames names;
+    EXPECT_EQ(names.find(host.path, dir / "ONE"), dir / "One");
+    {
+        const HostNames::Change old_change(names, dir / "One");
+        const HostNames::Change new_change(names, dir / "Two");
+        fs::rename(dir / "One", dir / "Two");
+    }
+    EXPECT_EQ(names.find(host.path, dir / "ONE"), dir / "ONE");
+    EXPECT_EQ(names.find(host.path, dir / "TWO"), dir / "Two");
+}
+
+TEST(HostNames, RemovesOneOfTwoLetterCases) {
+    const HostDirectory host;
+    host.add_file("Dir/Name");
+    if (fs::exists(host.path / "dir"))
+        GTEST_SKIP() << "The host finds any letter case itself";
+    host.add_file("Dir/name");
+    const fs::path dir = host.path / "Dir";
+    HostNames names;
+    EXPECT_EQ(names.find(host.path, dir / "NAME"), dir / "Name");
+    {
+        const HostNames::Change change(names, dir / "Name");
+        fs::remove(dir / "Name");
+    }
+    EXPECT_EQ(names.find(host.path, dir / "NAME"), dir / "name");
+}
+
 static SceUID add_overlay(FiosOverlays &overlays, const SceFiosOverlayType type, const uint8_t order, const std::string_view dst, const std::string_view src) {
     SceFiosProcessOverlay overlay{};
     overlay.type = type;

@@ -840,6 +840,7 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         if (!is_valid_create_mode(mode) || !read_only)
             return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
         // The create never empties a file another open made meanwhile
+        const HostNames::Change change(io.host_names, system_path);
         const int error = create_new_file(system_path);
         if (error != 0 && (error != EEXIST || exclusive))
             return IO_ERROR(host_open_error(error));
@@ -1806,6 +1807,7 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
     LOG_TRACE_IF(log_file_op, "{}: Removing file {} ({})", export_name, file, device::construct_normalized_path(device, translated_path));
 
     std::error_code error_code{};
+    const HostNames::Change change(io.host_names, emulated_path);
     const auto res = remove_entry(emulated_path, error_code);
 
     if (!res || error_code.value()) {
@@ -1900,6 +1902,8 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
         if (const int error = set_read_only(emulated_old_path, false); error != 0)
             return IO_ERROR(error);
     }
+    const HostNames::Change old_change(io.host_names, emulated_old_path);
+    const HostNames::Change new_change(io.host_names, emulated_new_path);
     const std::error_code error_code = rename_no_replace(emulated_old_path, emulated_new_path);
     if (read_only_dir)
         set_read_only(error_code ? emulated_old_path : emulated_new_path, true);
@@ -2067,6 +2071,7 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
     LOG_TRACE_IF(log_file_op, "{}: Creating new dir {} ({})", export_name, dir, device::construct_normalized_path(device, translated_path));
 
     std::error_code create_error;
+    const HostNames::Change change(io.host_names, emulated_path);
     if (!fs::create_directory(emulated_path, create_error)) {
         LOG_ERROR("Failed to create directory at {} (target path: {}): {}", emulated_path, dir, create_error.message());
         return IO_ERROR(create_error ? host_open_error(create_error.default_error_condition().value()) : SCE_ERROR_ERRNO_ENOENT);
@@ -2130,6 +2135,7 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
         if (is_read_only_mount(device::get_device(resolved_guest_path(dir))))
             return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
         std::error_code error;
+        const HostNames::Change change(io.host_names, emulated_path);
         const auto removed = fs_utils::remove_tree(emulated_path, error);
         if (error) {
             LOG_ERROR("Cannot remove dir: {} ({}): {}", dir, device::construct_normalized_path(device, translated_path), error.message());
@@ -2151,6 +2157,7 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
         if (!fs::is_empty(emulated_path, error_code))
             return IO_ERROR(SCE_ERROR_ERRNO_ENOTEMPTY);
     }
+    const HostNames::Change change(io.host_names, emulated_path);
     if (!remove_entry(emulated_path, error_code)) {
         // An entry added after the check
         if (error_code == std::errc::directory_not_empty)

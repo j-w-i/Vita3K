@@ -28,9 +28,26 @@
 
 // The names of a Vita's file systems keep their letter case and are found by any. This finds the host
 // entry of a name on a host that tells the cases apart. The directories it listed are kept, each one
-// until its modification time shows a change, so entries that anything adds or removes are seen.
+// until its modification time shows a change, so entries that anything adds or removes are seen. A
+// change the emulator makes itself updates the listing, so an app that writes many files in one
+// directory doesn't have it listed again for each.
 class HostNames {
 public:
+    // Goes around a host call that adds or removes the entry at a path
+    class Change {
+    public:
+        Change(HostNames &names, const fs::path &path);
+        ~Change();
+        Change(const Change &) = delete;
+        Change &operator=(const Change &) = delete;
+
+    private:
+        HostNames &names;
+        fs::path path;
+        // The parent had a listing, which was right before the change
+        bool listed = false;
+    };
+
     // Returns path with each name below base that the host doesn't have replaced by the entry which
     // differs from it only in letter case. A name with no such entry stays, for a create.
     fs::path find(const fs::path &base, const fs::path &path);
@@ -40,17 +57,31 @@ public:
     static std::string fold_case(std::string_view name);
 
 private:
+    struct Name {
+        std::string name;
+        // Another entry differs from this one only in letter case
+        bool shared;
+    };
+
     struct Directory {
-        std::time_t modified;
+        fs::file_time_type modified;
         // The time before it was listed
         std::time_t listed;
+        // The last change was one of the emulator, which names has
+        bool own_change = false;
         // The names by their folded form
-        std::unordered_map<std::string, std::string> names;
-    };
-    using DirectoryPtr = std::shared_ptr<const Directory>;
+        std::unordered_map<std::string, Name> names;
 
-    // The listing of a host directory, or null when the host can't list it
+        void add(const std::string &name);
+        // Tells if the listing holds as long as the modification time stays
+        bool is_settled() const;
+    };
+    using DirectoryPtr = std::shared_ptr<Directory>;
+
+    // The listing of a host directory, or null when the host can't list it. Its names need the mutex.
     DirectoryPtr list(const fs::path &path);
+    // Brings the listing of the parent up to date with the entry at path
+    void update(const fs::path &path);
 
     std::mutex mutex;
     std::unordered_map<fs::path::string_type, DirectoryPtr> directories;

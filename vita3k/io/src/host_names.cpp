@@ -61,30 +61,43 @@ std::string HostNames::fold_case(const std::string_view name) {
     return folded;
 }
 
+void HostNames::Directory::add(const std::string &name) {
+    const auto [same, added] = names.try_emplace(fold_case(name), Name{ name, false });
+    if (added || same->second.name == name)
+        return;
+    same->second.shared = true;
+    // Of names that differ only in letter case the same one is always taken
+    if (name < same->second.name)
+        same->second.name = name;
+}
+
+bool HostNames::Directory::is_settled() const {
+    if (own_change)
+        return true;
+    // A change right after the listing can leave the time as it was, so a directory that had just
+    // changed when it was listed is listed again. A time further in the future, like the one of a
+    // file server with another clock, only says that it didn't change.
+    const std::time_t changed = fs_utils::to_time_t(modified);
+    return changed + MODIFIED_STEP <= listed || changed > listed + MODIFIED_STEP;
+}
+
 HostNames::DirectoryPtr HostNames::list(const fs::path &path) {
     std::error_code error;
-    const std::time_t modified = fs_utils::to_time_t(fs::last_write_time(path, error));
+    const fs::file_time_type modified = fs::last_write_time(path, error);
     if (error)
         return nullptr;
     {
         const std::lock_guard lock(mutex);
         const auto known = directories.find(path.native());
-        // A change right after the listing can leave the time as it was, so a directory that had just
-        // changed when it was listed is listed again
-        if (known != directories.end() && known->second->modified == modified && modified + MODIFIED_STEP <= known->second->listed)
+        if (known != directories.end() && known->second->modified == modified && known->second->is_settled())
             return known->second;
     }
 
     const auto directory = std::make_shared<Directory>();
     directory->modified = modified;
     directory->listed = std::time(nullptr);
-    for (fs::directory_iterator entry(path, error), end; !error && entry != end; entry.increment(error)) {
-        const std::string name = fs_utils::path_to_utf8(entry->path().filename());
-        const auto [same, added] = directory->names.try_emplace(fold_case(name), name);
-        // Of names that differ only in letter case the same one is always taken
-        if (!added && name < same->second)
-            same->second = name;
-    }
+    for (fs::directory_iterator entry(path, error), end; !error && entry != end; entry.increment(error))
+        directory->add(fs_utils::path_to_utf8(entry->path().filename()));
     if (error)
         return nullptr;
 
@@ -111,8 +124,63 @@ fs::path HostNames::find(const fs::path &base, const fs::path &path) {
     const DirectoryPtr directory = list(parent);
     if (!directory)
         return same;
-    const auto entry = directory->names.find(fold_case(fs_utils::path_to_utf8(name)));
-    return entry == directory->names.end() ? same : parent / fs_utils::utf8_to_path(entry->second);
+    const std::string folded = fold_case(fs_utils::path_to_utf8(name));
+    const std::lock_guard lock(mutex);
+    const auto entry = directory->names.find(folded);
+    return entry == directory->names.end() ? same : parent / fs_utils::utf8_to_path(entry->second.name);
+}
+
+void HostNames::update(const fs::path &path) {
+    const std::string name = fs_utils::path_to_utf8(path.filename());
+    const std::string folded = fold_case(name);
+    const std::lock_guard lock(mutex);
+    const auto known = directories.find(path.parent_path().native());
+    if (known == directories.end())
+        return;
+    const DirectoryPtr directory = known->second;
+    // The time is read before the entry, so another change in between shows as a new time
+    std::error_code error;
+    const fs::file_time_type modified = fs::last_write_time(path.parent_path(), error);
+    if (error) {
+        directories.erase(known);
+        return;
+    }
+    const bool exists = fs::exists(fs::symlink_status(path, error));
+    const auto entry = directory->names.find(folded);
+    const bool listed = entry != directory->names.end() && (entry->second.name == name || entry->second.shared);
+    // Without a change here, a new time comes from something else
+    if (exists == listed)
+        return;
+    if (exists) {
+        directory->add(name);
+    } else if (entry->second.shared) {
+        // The other name isn't known
+        directories.erase(known);
+        return;
+    } else {
+        directory->names.erase(entry);
+    }
+    directory->modified = modified;
+    directory->own_change = true;
+}
+
+HostNames::Change::Change(HostNames &names, const fs::path &path)
+    : names(names)
+    // A directory can be given with a separator at its end
+    , path(path.has_filename() ? path : path.parent_path()) {
+    const fs::path parent = this->path.parent_path();
+    {
+        const std::lock_guard lock(names.mutex);
+        if (!names.directories.contains(parent.native()))
+            return;
+    }
+    // Something else may have changed the directory since it was listed
+    listed = names.list(parent) != nullptr;
+}
+
+HostNames::Change::~Change() {
+    if (listed)
+        names.update(path);
 }
 
 void HostNames::clear() {
