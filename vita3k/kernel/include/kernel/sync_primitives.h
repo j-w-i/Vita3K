@@ -31,8 +31,9 @@
 #include <span>
 #include <thread>
 
-// The ID of the one process Vita3K runs. IDs like 1 belong to other processes on a Vita.
-constexpr SceUID PROCESS_ID = 0x10005;
+// The ID of the one process Vita3K runs. 1 and 0x10005, the kernel's, belong to other processes on a Vita,
+// and the UIDs of the app's objects have another form.
+constexpr SceUID PROCESS_ID = 0x10203;
 
 // Returns the user data of a system event a thread caused, like a delete: its UID in the high word
 // and the process ID in the low word.
