@@ -4,6 +4,7 @@ add_library(
 	include/io/device.h
 	include/io/filesystem.h
 	include/io/functions.h
+	include/io/host_names.h
 	include/io/io.h
 	include/io/state.h
 	include/io/types.h
@@ -12,9 +13,20 @@ add_library(
 	include/io/VitaIoDevice.h
 	src/device.cpp
 	src/filesystem.cpp
+	src/host_names.cpp
 	src/io.cpp
 	src/state_functions.cpp
 )
 
 target_include_directories(io PUBLIC include)
 target_link_libraries(io PUBLIC dirent mem rtc util)
+
+if(NOT ANDROID)
+	add_executable(
+		io-tests
+		tests/path_tests.cpp
+	)
+
+	target_link_libraries(io-tests PRIVATE io googletest)
+	add_test(NAME io COMMAND io-tests)
+endif()

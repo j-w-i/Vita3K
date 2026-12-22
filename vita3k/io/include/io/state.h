@@ -18,18 +18,20 @@
 #pragma once
 
 #include <io/filesystem.h>
+#include <io/host_names.h>
 #include <io/types.h>
 #include <io/util.h>
 
 #include <array>
 #include <map>
 #include <mutex>
-#include <unordered_map>
 
 // Class for all needed information to access files on Vita3K.
 class FileStats : public VitaStats {
     // Host file pointer
     FilePtr wrapped_file;
+    // The position of the descriptor. It is kept here since it can be past what the host can seek to.
+    SceOff position = 0;
 
 public:
     std::mutex mutex;
@@ -72,13 +74,20 @@ public:
     }
 
     // File functions
-    SceOff read(void *input_data, int element_size, SceSize element_count) const;
-    SceOff write(const void *data, SceSize size, int count) const;
+    // Read or write at offset, the position doesn't move. They give the bytes done, or -1 with errno
+    // set when the first of them failed.
+    SceOff read_at(void *data, SceSize size, SceOff offset) const;
+    SceOff write_at(const void *data, SceSize size, SceOff offset) const;
+    // The host size of the file, or -1
+    SceOff size() const;
     int truncate(SceOff size) const;
-    // Writes the buffered data out to the host disk
+    // Writes the data out to the host disk
     int sync() const;
-    bool seek(SceOff offset, SceIoSeekMode seek_mode) const;
-    SceOff tell() const;
+    // Moves the position, false for one below 0 or that isn't below the largest offset
+    bool seek(SceOff offset, SceIoSeekMode seek_mode);
+    SceOff tell() const { return position; }
+    // Moves the position past bytes that were read or written
+    void advance(SceOff bytes) { position += bytes; }
 };
 
 // Class for implementing Directory structure; path names are wide for Windows, normal for else
@@ -109,7 +118,12 @@ public:
     }
 };
 
-using TtyFiles = std::map<SceUID, TtyType>;
+// An open terminal
+struct TtyFile {
+    TtyType type;
+};
+
+using TtyFiles = std::map<SceUID, TtyFile>;
 using StdFiles = std::map<SceUID, std::shared_ptr<FileStats>>;
 using DirEntries = std::map<SceUID, std::shared_ptr<DirStats>>;
 
@@ -144,13 +158,15 @@ struct IOState {
     std::array<SceUID, 3> stdio_fds{};
     DirEntries dir_entries;
 
-    std::unordered_map<std::string, std::string> cachemap;
+    // The names of host entries whatever their letter case, used when the host tells the cases apart
+    HostNames host_names;
     bool case_isens_find_enabled = false;
 
     std::mutex overlay_mutex;
-    // Taken by every write and truncate, so an APPEND write goes to the end the other descriptors left
-    mutable std::mutex write_mutex;
     SceUID next_overlay_id = 1;
     // overlay in the order they should be applied
     std::vector<FiosOverlay> overlays;
+
+    // Taken by every write and truncate, so an APPEND write goes to the end the other descriptors left
+    mutable std::mutex write_mutex;
 };

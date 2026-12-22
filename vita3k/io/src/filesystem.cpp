@@ -23,10 +23,17 @@
 
 #ifdef _WIN32
 #include <Windows.h>
-#elif defined(__linux__)
+#else
 #include <fcntl.h>
-#include <sys/syscall.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/attr.h>
+#endif
+#endif
+#ifdef __linux__
+#include <sys/syscall.h>
+#include <sys/xattr.h>
 #ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE 1
 #endif
@@ -93,3 +100,156 @@ std::error_code rename_no_replace(const fs::path &from, const fs::path &to) {
     return error;
 #endif
 }
+
+constexpr HostTime MICROSECONDS = 1000000;
+
+#ifdef _WIN32
+// The 100 ns steps of a FILETIME from its start in 1601 to 1970
+constexpr HostTime FILETIME_UNIX_EPOCH = 116444736000000000;
+
+static HostTime from_filetime(const FILETIME &time) {
+    const HostTime steps = (static_cast<HostTime>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    return (steps - FILETIME_UNIX_EPOCH) / 10;
+}
+
+static FILETIME to_filetime(const HostTime time) {
+    const HostTime steps = time * 10 + FILETIME_UNIX_EPOCH;
+    return { static_cast<DWORD>(steps), static_cast<DWORD>(steps >> 32) };
+}
+
+// Opens an entry, a directory too, for its attributes only
+static HANDLE open_attributes(const fs::path &path, const DWORD access) {
+    return CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+}
+
+bool stat_host(const fs::path &path, HostStat &stat) {
+    const HANDLE handle = open_attributes(path, FILE_READ_ATTRIBUTES);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    BY_HANDLE_FILE_INFORMATION info;
+    const bool found = GetFileInformationByHandle(handle, &info);
+    CloseHandle(handle);
+    if (!found)
+        return false;
+    stat.is_directory = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
+    stat.is_file = !stat.is_directory;
+    stat.read_only = info.dwFileAttributes & FILE_ATTRIBUTE_READONLY;
+    stat.size = (static_cast<std::int64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+    stat.created = from_filetime(info.ftCreationTime);
+    stat.accessed = from_filetime(info.ftLastAccessTime);
+    stat.modified = from_filetime(info.ftLastWriteTime);
+    return true;
+}
+
+int set_host_times(const fs::path &path, const std::optional<HostTime> created, const std::optional<HostTime> accessed, const std::optional<HostTime> modified) {
+    const HANDLE handle = open_attributes(path, FILE_WRITE_ATTRIBUTES);
+    if (handle == INVALID_HANDLE_VALUE)
+        return GetLastError() == ERROR_ACCESS_DENIED ? EACCES : EIO;
+    const FILETIME created_time = to_filetime(created.value_or(0));
+    const FILETIME accessed_time = to_filetime(accessed.value_or(0));
+    const FILETIME modified_time = to_filetime(modified.value_or(0));
+    const bool set = SetFileTime(handle, created ? &created_time : nullptr, accessed ? &accessed_time : nullptr, modified ? &modified_time : nullptr);
+    CloseHandle(handle);
+    return set ? 0 : EIO;
+}
+#else
+static HostTime from_timespec(const timespec &time) {
+    return static_cast<HostTime>(time.tv_sec) * MICROSECONDS + time.tv_nsec / 1000;
+}
+
+static timespec to_timespec(const HostTime time) {
+    // The nanoseconds count up from the second before a time before 1970
+    const HostTime rest = (time % MICROSECONDS + MICROSECONDS) % MICROSECONDS;
+    timespec result{};
+    result.tv_sec = static_cast<time_t>((time - rest) / MICROSECONDS);
+    result.tv_nsec = static_cast<long>(rest * 1000);
+    return result;
+}
+
+#ifdef __linux__
+// Linux has no call that sets the creation time of a file, so it is kept in this attribute
+constexpr const char *CREATED_ATTRIBUTE = "user.vita3k.created";
+
+static HostTime creation_time(const fs::path &path, const struct ::stat &entry) {
+    HostTime created;
+    if (getxattr(path.c_str(), CREATED_ATTRIBUTE, &created, sizeof(created)) == sizeof(created))
+        return created;
+    // The time of the last change of the entry stands in for it
+    return from_timespec(entry.st_ctim);
+}
+
+static int set_creation_time(const fs::path &path, const HostTime created) {
+    if (setxattr(path.c_str(), CREATED_ATTRIBUTE, &created, sizeof(created), 0) == 0)
+        return 0;
+    if (errno != EACCES)
+        return errno == ENOTSUP ? 0 : errno;
+    // An attribute needs write access to the entry, which a read only one gets for the change
+    struct ::stat entry;
+    if (::stat(path.c_str(), &entry) != 0)
+        return errno;
+    if ((entry.st_mode & S_IWUSR) || chmod(path.c_str(), (entry.st_mode & 07777) | S_IWUSR) != 0)
+        return EACCES;
+    const int error = setxattr(path.c_str(), CREATED_ATTRIBUTE, &created, sizeof(created), 0) == 0 ? 0 : errno;
+    chmod(path.c_str(), entry.st_mode & 07777);
+    return error;
+}
+#elif defined(__APPLE__)
+static HostTime creation_time(const fs::path &, const struct ::stat &entry) {
+    return from_timespec(entry.st_birthtimespec);
+}
+
+static int set_creation_time(const fs::path &path, const HostTime created) {
+    attrlist attributes{};
+    attributes.bitmapcount = ATTR_BIT_MAP_COUNT;
+    attributes.commonattr = ATTR_CMN_CRTIME;
+    timespec time = to_timespec(created);
+    if (setattrlist(path.c_str(), &attributes, &time, sizeof(time), 0) == 0)
+        return 0;
+    return errno == ENOTSUP ? 0 : errno;
+}
+#else
+static HostTime creation_time(const fs::path &, const struct ::stat &entry) {
+    return from_timespec(entry.st_ctim);
+}
+
+static int set_creation_time(const fs::path &, const HostTime) {
+    return 0;
+}
+#endif
+
+bool stat_host(const fs::path &path, HostStat &stat) {
+    struct ::stat entry;
+    if (::stat(path.c_str(), &entry) != 0)
+        return false;
+    stat.is_file = S_ISREG(entry.st_mode);
+    stat.is_directory = S_ISDIR(entry.st_mode);
+    stat.read_only = !(entry.st_mode & S_IWUSR);
+    stat.size = entry.st_size;
+    stat.created = creation_time(path, entry);
+#ifdef __APPLE__
+    stat.accessed = from_timespec(entry.st_atimespec);
+    stat.modified = from_timespec(entry.st_mtimespec);
+#else
+    stat.accessed = from_timespec(entry.st_atim);
+    stat.modified = from_timespec(entry.st_mtim);
+#endif
+    return true;
+}
+
+int set_host_times(const fs::path &path, const std::optional<HostTime> created, const std::optional<HostTime> accessed, const std::optional<HostTime> modified) {
+    if (created) {
+        if (const int error = set_creation_time(path, *created); error != 0)
+            return error;
+    }
+    if (!accessed && !modified)
+        return 0;
+    timespec times[2]{};
+    times[0].tv_nsec = UTIME_OMIT;
+    times[1].tv_nsec = UTIME_OMIT;
+    if (accessed)
+        times[0] = to_timespec(*accessed);
+    if (modified)
+        times[1] = to_timespec(*modified);
+    return utimensat(AT_FDCWD, path.c_str(), times, 0) == 0 ? 0 : errno;
+}
+#endif

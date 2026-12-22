@@ -20,6 +20,8 @@
 
 #include <io/device.h>
 
+#include <vector>
+
 namespace device {
 
 std::string construct_normalized_path(const VitaIoDevice dev, const std::string &path, const std::string &ext) {
@@ -92,6 +94,37 @@ std::string remove_duplicate_device(const std::string &path, VitaIoDevice &devic
     }
 
     return path;
+}
+
+std::string normalize_path(const std::string_view path) {
+    const size_t colon = path.find(':');
+    const size_t names = colon == std::string_view::npos ? 0 : colon + 1;
+    std::string plain(path.substr(0, names));
+    std::string_view rest = path.substr(names);
+    // A path with no device keeps its form, with a '/' in front or none
+    const bool rooted = names != 0 || rest.starts_with('/') || rest.starts_with('\\');
+
+    std::vector<std::string_view> kept;
+    while (!rest.empty()) {
+        const size_t end = std::min(rest.find_first_of("/\\"), rest.size());
+        const std::string_view name = rest.substr(0, end);
+        rest.remove_prefix(std::min(end + 1, rest.size()));
+        if (name.empty() || name == ".")
+            continue;
+        if (name != "..")
+            kept.push_back(name);
+        else if (!kept.empty())
+            kept.pop_back();
+    }
+
+    if (rooted)
+        plain += '/';
+    for (size_t i = 0; i < kept.size(); i++) {
+        if (i != 0)
+            plain += '/';
+        plain += kept[i];
+    }
+    return plain;
 }
 
 fs::path construct_emulated_path(const VitaIoDevice dev, const fs::path &path, const fs::path &base_path, const bool redirect_pwd, const std::string &ext) {

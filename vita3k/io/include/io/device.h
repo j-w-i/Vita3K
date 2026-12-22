@@ -22,6 +22,7 @@
 #include <util/fs.h>
 
 #include <string>
+#include <string_view>
 
 namespace device {
 
@@ -65,6 +66,14 @@ std::string remove_device_from_path(const std::string &path, VitaIoDevice device
  * \return New path without the duplicate device.
  */
 std::string remove_duplicate_device(const std::string &path, VitaIoDevice &device);
+
+/**
+ * \brief Get the plain form of a Vita path: a '/' after the device name, one '/' between names, and none at the end.
+ *        The "." and ".." names are resolved, and a ".." never goes above the root.
+ * \param path The input Vita path.
+ * \return The plain path. A path with no device has a '/' in front only if the input has a separator there.
+ */
+std::string normalize_path(std::string_view path);
 
 /**
  * \brief Construct the emulated Vita path (optionally with an extension).

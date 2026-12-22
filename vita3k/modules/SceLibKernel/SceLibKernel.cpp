@@ -631,7 +631,7 @@ EXPORT(int, sceIoCompleteMultiple) {
 
 EXPORT(int, sceIoDevctl, Ptr<const char> dev, SceInt cmd, Ptr<const void> indata, SceSize inlen, Ptr<void> outdata, SceSize outlen) {
     TRACY_FUNC(sceIoDevctl, dev, cmd, indata, inlen, outdata, outlen);
-    return devctl_guest(emuenv.mem, emuenv.vita_fs_path, dev.address(), cmd, indata.address(), inlen, outdata.address(), outlen, export_name);
+    return devctl_guest(emuenv.io, emuenv.mem, emuenv.vita_fs_path, dev.address(), cmd, indata.address(), inlen, outdata.address(), outlen, export_name);
 }
 
 EXPORT(int, sceIoDevctlAsync) {

@@ -22,12 +22,17 @@
 #else
 #define _FILE_OFFSET_BITS 64
 #include <cstdio>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
 
 #include <io/state.h>
 #include <mem/functions.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <limits>
 
 static const uint32_t page_size = []() -> uint32_t {
 #ifdef _WIN32
@@ -45,28 +50,70 @@ static void touch_input_byte(volatile uint8_t *input_addr, size_t index) {
     input_addr[index] = value;
 }
 
-SceOff FileStats::read(void *input_data, const int element_size, const SceSize element_count) const {
-    if (!wrapped_file)
-        return -1;
+// Moves size bytes at offset of the host file with transfer, which can stop short
+template <typename Transfer>
+static SceOff transfer_all(const SceSize size, const SceOff offset, const Transfer &transfer) {
+    // The most bytes a host call takes everywhere
+    constexpr SceSize step_max = 0x40000000;
+    SceOff done = 0;
+    while (done < size) {
+        const auto step = static_cast<SceSize>(std::min<SceOff>(size - done, step_max));
+        const auto moved = transfer(done, step, offset + done);
+        if (moved < 0 && errno == EINTR)
+            continue;
+        if (moved < 0)
+            return done > 0 ? done : -1;
+        if (moved == 0)
+            break;
+        done += moved;
+    }
+    return done;
+}
 
-    if (element_size == 0 || element_count == 0)
+SceOff FileStats::read_at(void *data, const SceSize size, const SceOff offset) const {
+    if (size == 0)
+        return 0;
+    // An offset past what the host can hold is past the end too, which isn't an error
+    if (offset > std::numeric_limits<uint32_t>::max() && offset >= this->size())
         return 0;
 
     // Notify protected-memory callbacks before preserving each byte, then touch each page for host I/O.
-    volatile uint8_t *input_addr = reinterpret_cast<volatile uint8_t *>(input_data);
-    const size_t size = static_cast<size_t>(element_size) * element_count;
+    volatile uint8_t *input_addr = static_cast<volatile uint8_t *>(data);
     for (size_t i = 0; i < size; i += page_size)
         touch_input_byte(input_addr, i);
     touch_input_byte(input_addr, size - 1);
 
-    return fread(input_data, element_size, element_count, wrapped_file.get());
+    return transfer_all(size, offset, [&](const SceOff done, const SceSize step, const SceOff at) {
+        uint8_t *const to = static_cast<uint8_t *>(data) + done;
+#ifdef _WIN32
+        // The host position is only used here and in write_at, under the lock of the file
+        const int file = _fileno(get_file_pointer());
+        return _lseeki64(file, at, SEEK_SET) < 0 ? -1 : _read(file, to, step);
+#else
+        return pread(fileno(get_file_pointer()), to, step, static_cast<off_t>(at));
+#endif
+    });
 }
 
-SceOff FileStats::write(const void *data, const SceSize size, const int count) const {
-    if (!can_write_file())
-        return -1;
+SceOff FileStats::write_at(const void *data, const SceSize size, const SceOff offset) const {
+    return transfer_all(size, offset, [&](const SceOff done, const SceSize step, const SceOff at) {
+        const uint8_t *const from = static_cast<const uint8_t *>(data) + done;
+#ifdef _WIN32
+        const int file = _fileno(get_file_pointer());
+        return _lseeki64(file, at, SEEK_SET) < 0 ? -1 : _write(file, from, step);
+#else
+        return pwrite(fileno(get_file_pointer()), from, step, static_cast<off_t>(at));
+#endif
+    });
+}
 
-    return fwrite(data, size, count, get_file_pointer());
+SceOff FileStats::size() const {
+#ifdef _WIN32
+    return _filelengthi64(_fileno(get_file_pointer()));
+#else
+    struct ::stat entry;
+    return fstat(fileno(get_file_pointer()), &entry) == 0 ? static_cast<SceOff>(entry.st_size) : -1;
+#endif
 }
 
 int FileStats::truncate(const SceOff size) const {
@@ -78,8 +125,6 @@ int FileStats::truncate(const SceOff size) const {
 }
 
 int FileStats::sync() const {
-    if (fflush(get_file_pointer()) != 0)
-        return -1;
 #ifdef _WIN32
     return _commit(_fileno(get_file_pointer()));
 #else
@@ -87,39 +132,16 @@ int FileStats::sync() const {
 #endif
 }
 
-bool FileStats::seek(const SceOff offset, const SceIoSeekMode seek_mode) const {
-    if (!wrapped_file)
+bool FileStats::seek(const SceOff offset, const SceIoSeekMode seek_mode) {
+    SceOff base = 0;
+    if (seek_mode == SCE_SEEK_CUR)
+        base = position;
+    else if (seek_mode == SCE_SEEK_END)
+        base = size();
+    constexpr SceOff offset_end = std::numeric_limits<SceOff>::max();
+    // The base is never below 0, so only the upper end can overflow
+    if (base < 0 || (offset > 0 && base >= offset_end - offset) || base + offset < 0)
         return false;
-
-    auto base = SEEK_SET;
-    switch (seek_mode) {
-    case SCE_SEEK_SET:
-        base = SEEK_SET;
-        break;
-    case SCE_SEEK_CUR:
-        base = SEEK_CUR;
-        break;
-    case SCE_SEEK_END:
-        base = SEEK_END;
-        break;
-    default:
-        return false;
-    }
-
-#ifdef _WIN32
-    return _fseeki64(wrapped_file.get(), offset, base) == 0;
-#else
-    return fseeko(wrapped_file.get(), offset, base) == 0;
-#endif
-}
-
-SceOff FileStats::tell() const {
-    if (!wrapped_file)
-        return -1;
-
-#ifdef _WIN32
-    return _ftelli64(wrapped_file.get());
-#else
-    return ftello(wrapped_file.get());
-#endif
+    position = base + offset;
+    return true;
 }

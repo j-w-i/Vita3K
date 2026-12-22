@@ -228,10 +228,7 @@ SceUID load_module(EmuEnvState &emuenv, const std::string &module_path, uint16_t
         return module_id;
     };
 
-    VitaIoDevice device = device::get_device(module_path);
-    auto device_for_icase = device;
-    fs::path translated_module_path = translate_path(module_path.c_str(), device, emuenv.io.device_paths);
-    auto system_path = device::construct_emulated_path(device, translated_module_path, emuenv.vita_fs_path, emuenv.io.redirect_stdio);
+    const fs::path system_path = expand_path(emuenv.io, module_path.c_str(), emuenv.vita_fs_path);
 
     if (module_path.starts_with("os0:kd/")) {
         if (!fs::exists(system_path)) {
@@ -259,35 +256,10 @@ SceUID load_module(EmuEnvState &emuenv, const std::string &module_path, uint16_t
         }
     }
 
-    if (emuenv.io.case_isens_find_enabled && !fs::exists(system_path)) {
-        // Attempt a case-insensitive file search.
-        const auto original_translated_module_path = translated_module_path;
-        const auto cached_path = find_in_cache(emuenv.io, string_utils::tolower(translated_module_path.string()));
-        if (!cached_path.empty()) {
-            translated_module_path = cached_path;
-            LOG_TRACE("Found cached filepath at {}", translated_module_path);
-        } else {
-            const bool path_found = find_case_isens_path(emuenv.io, device_for_icase, translated_module_path, system_path);
-            translated_module_path = find_in_cache(emuenv.io, string_utils::tolower(system_path.string()));
-            if (!translated_module_path.empty() && path_found) {
-                LOG_TRACE("Found file on case-sensitive filesystem at {}", translated_module_path);
-                translated_module_path = translated_module_path.string().substr(emuenv.vita_fs_path.string().length());
-                translated_module_path = translated_module_path.string().substr(translated_module_path.string().find('/') + 1);
-            } else {
-                LOG_ERROR("Missing file at {} (target path: {})", original_translated_module_path.string(), module_path);
-                return SCE_ERROR_ERRNO_ENOENT;
-            }
-        }
-    }
-
     vfs::FileBuffer module_buffer;
-    bool res;
-    if (device == VitaIoDevice::app0)
-        res = vfs::read_app_file(module_buffer, emuenv.vita_fs_path, emuenv.io.app_path, translated_module_path);
-    else
-        res = vfs::read_file(device, module_buffer, emuenv.vita_fs_path, translated_module_path);
+    const bool res = fs_utils::read_data(system_path, module_buffer);
     if (!res) {
-        LOG_ERROR("Failed to read module file {}", module_path);
+        LOG_ERROR("Failed to read module file {} ({})", module_path, system_path);
         return SCE_ERROR_ERRNO_ENOENT;
     }
 

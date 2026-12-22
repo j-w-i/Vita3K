@@ -41,9 +41,7 @@ bool init_savedata_app_path(IOState &io, const fs::path &vita_fs_path);
 bool init(IOState &io, const fs::path &cache_path, const fs::path &log_path, const fs::path &vita_fs_path, bool redirect_stdio);
 void io_deinit(IOState &io);
 
-bool find_case_isens_path(IOState &io, VitaIoDevice &device, const fs::path &translated_path, const fs::path &system_path);
-fs::path find_in_cache(IOState &io, const std::string &system_path);
-
+// The host path of a guest path that is made here or by the app. It never leads out of vita_fs_path.
 fs::path expand_path(IOState &io, const char *path, const fs::path &vita_fs_path);
 std::string translate_path(const char *path, VitaIoDevice &device, const IOState::DevicePaths &device_paths);
 
@@ -80,7 +78,7 @@ int ioctl_check(IOState &io, SceUID fd, int cmd, const char *export_name);
 int ioctl_file(IOState &io, SceUID fd, int cmd, const void *in, void *out, SceSize out_size, const char *export_name);
 // The ioctl and devctl of both the user exports and their syscalls, with guest input and output buffers
 int ioctl_guest(IOState &io, const MemState &mem, SceUID fd, int cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name);
-int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev, SceInt cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name);
+int devctl_guest(const IOState &io, const MemState &mem, const fs::path &vita_fs_path, Address dev, SceInt cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name);
 int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &vita_fs_path, const char *export_name, SceUID fd = invalid_fd);
 int stat_file_by_fd(IOState &io, const SceUID fd, SceIoStat *statp, const fs::path &vita_fs_path, const char *export_name);
 // Changes the fields of an entry that the SCE_CST bits name

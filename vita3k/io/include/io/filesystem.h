@@ -25,7 +25,9 @@
 
 #include <dirent.h>
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 using FilePtr = std::unique_ptr<FILE, decltype(&std::fclose)>;
 
@@ -35,6 +37,25 @@ int create_new_file(const fs::path &path);
 
 // Renames an entry in one host step that fails when the new name already has an entry
 std::error_code rename_no_replace(const fs::path &from, const fs::path &to);
+
+// A time in microseconds since 1970
+using HostTime = std::int64_t;
+
+struct HostStat {
+    bool is_file;
+    bool is_directory;
+    bool read_only;
+    std::int64_t size;
+    HostTime created;
+    HostTime accessed;
+    HostTime modified;
+};
+
+// Fills stat from the entry at path, false when it can't be read
+bool stat_host(const fs::path &path, HostStat &stat);
+// Changes the times that are given of an entry, returns 0 or the host errno. A host that can't store
+// a creation time keeps the one it has.
+int set_host_times(const fs::path &path, std::optional<HostTime> created, std::optional<HostTime> accessed, std::optional<HostTime> modified);
 
 // For opening Boost.Filesystem files, Boost returns wide strings for Windows, normal strings for other OS
 // Dirent and FILE only accept and return wide char strings for Windows, and normal for other OS

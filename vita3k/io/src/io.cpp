@@ -32,14 +32,6 @@
 #include <util/preprocessor.h>
 #include <util/string_utils.h>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <Windows.h>
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
-
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -54,10 +46,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-
-#if defined(__aarch64__) && defined(__APPLE__)
-#define stat64 stat
-#endif
 
 // ****************************
 // * Utility functions *
@@ -153,9 +141,9 @@ bool init(IOState &io, const fs::path &cache_path, const fs::path &log_path, con
 
     io.redirect_stdio = redirect_stdio;
 
-#ifndef _WIN32
-    io.case_isens_find_enabled = true;
-#endif
+    // Only a host that tells the letter cases of a name apart needs the lookup that finds any case
+    std::error_code error;
+    io.case_isens_find_enabled = !fs::exists(vita_fs_path / "UX0", error);
 
     return true;
 }
@@ -176,7 +164,7 @@ void io_deinit(IOState &io) {
     io.title_id.clear();
     io.app_path.clear();
 
-    io.cachemap.clear();
+    io.host_names.clear();
 
     {
         std::lock_guard<std::mutex> lock(io.overlay_mutex);
@@ -210,61 +198,11 @@ bool init_savedata_app_path(IOState &io, const fs::path &vita_fs_path) {
     return true;
 }
 
-bool find_case_isens_path(IOState &io, VitaIoDevice &device, const fs::path &translated_path, const fs::path &system_path) {
-    std::string final_path{};
-
-    switch (device) {
-    case VitaIoDevice::app0: {
-        std::string app_id = translated_path.string().substr(0, 14);
-        final_path = system_path.string().substr(0, system_path.string().find(app_id)) + app_id;
-        break;
-    }
-    case VitaIoDevice::addcont0: {
-        std::string addcont_id = translated_path.string().substr(0, 18);
-        final_path = system_path.string().substr(0, system_path.string().find(addcont_id)) + addcont_id;
-        break;
-    }
-    case VitaIoDevice::vs0: {
-        // This only works if ALL the parent folders of the path are the correct case or are in a case insensitive fs
-        // Only the file's name is searched for, not the parent folders
-        final_path = system_path.string().substr(0, system_path.string().find_last_of('/'));
-        break;
-    }
-    default: {
-        return false;
-    }
-    }
-
-    // A name the host can't hold isn't found
-    std::error_code error;
-    if (!fs::exists(final_path, error))
-        return false;
-
-    for (fs::recursive_directory_iterator file(final_path, error), end; !error && file != end; file.increment(error)) {
-        io.cachemap.emplace(string_utils::tolower(file->path().string()), file->path().string());
-    }
-
-    return true;
-}
-
-fs::path find_in_cache(IOState &io, const std::string &system_path) {
-    const auto find_path = io.cachemap.find(system_path);
-
-    if (find_path != io.cachemap.end()) {
-        return fs::path{ find_path->second.c_str() };
-    } else {
-        return fs::path{};
-    }
-}
-
 std::string translate_path(const char *path, VitaIoDevice &device, const IOState::DevicePaths &device_paths) {
     auto relative_path = device::remove_duplicate_device(path, device);
 
-    // replace invalid slashes with proper forward slash
-    string_utils::replace(relative_path, "\\", "/");
-    string_utils::replace(relative_path, "/./", "/");
-    string_utils::replace(relative_path, "//", "/");
-    // TODO: Handle dot-dot paths
+    // A ".." name goes back to the root of the device at most, so no path leads out of its host directory
+    relative_path = device::normalize_path(relative_path);
 
     switch (device) {
     case VitaIoDevice::savedata0: // Redirect savedata0: to ux0:user/00/savedata/<title_id>
@@ -347,11 +285,20 @@ std::string translate_path(const char *path, VitaIoDevice &device, const IOState
     return relative_path;
 }
 
+// The host path of a translated path. An entry is found whatever the letter case of its name, and the
+// names the host has no entry for stay as given.
+static fs::path find_host_path(IOState &io, const VitaIoDevice device, const std::string &translated_path, const fs::path &vita_fs_path) {
+    fs::path path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+    // A redirected host0: is a directory of the host's user
+    if (!io.case_isens_find_enabled || (io.redirect_stdio && device == VitaIoDevice::host0))
+        return path;
+    return io.host_names.find(vita_fs_path / device::get_device_string(device, false), path);
+}
+
 fs::path expand_path(IOState &io, const char *path, const fs::path &vita_fs_path) {
     auto device = device::get_device(path);
-
     const auto translated_path = translate_path(path, device, io.device_paths);
-    return device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio).string();
+    return find_host_path(io, device, translated_path, vita_fs_path);
 }
 
 static std::shared_ptr<FileStats> find_file(const IOState &io, const SceUID fd) {
@@ -394,15 +341,6 @@ static int host_open_error(const int error) {
 static bool open_access_refused(const int flags) {
     const int access = flags & SCE_O_RDWR;
     return access == 0 || (access == SCE_O_RDONLY && (flags & (SCE_O_APPEND | SCE_O_TRUNC)));
-}
-
-// The host path of an entry whose name differs from the path only in letter case, or an empty path
-static fs::path find_other_case(IOState &io, VitaIoDevice device, const std::string &translated_path, const fs::path &system_path) {
-    if (const auto cached = find_in_cache(io, string_utils::tolower(system_path.string())); !cached.empty())
-        return cached;
-    const bool found = find_case_isens_path(io, device, translated_path, system_path);
-    const auto path = find_in_cache(io, string_utils::tolower(system_path.string()));
-    return found ? path : fs::path{};
 }
 
 // Skips the spaces a guest path may start with
@@ -718,6 +656,9 @@ static bool has_read_only_root(const VitaIoDevice device) {
     case VitaIoDevice::vd0:
     case VitaIoDevice::vs0:
     case VitaIoDevice::xmc0:
+    case VitaIoDevice::music0:
+    case VitaIoDevice::photo0:
+    case VitaIoDevice::video0:
         return true;
     default:
         return false;
@@ -784,6 +725,15 @@ static SceMode entry_permissions(const IOState &io, const char *path, const bool
     return IO_MODE_WRITABLE;
 }
 
+// Tells if a path names a terminal, "tty" with no unit or one digit and nothing else in front of the colon
+static bool is_terminal(const char *path) {
+    const std::string_view text(path);
+    const std::string_view name = text.substr(0, text.find(':'));
+    if (name.size() == text.size() || !HostNames::fold_case(name).starts_with("tty"))
+        return false;
+    return name.size() == 3 || (name.size() == 4 && name[3] >= '0' && name[3] <= '9');
+}
+
 SceUID open_file(IOState &io, const char *path, const int flags, const SceMode mode, const fs::path &vita_fs_path, const char *export_name) {
     // A null path is refused by the lookup
     if (!path)
@@ -802,14 +752,10 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     path = clean_path.c_str();
     auto device = device::get_device(path);
-    auto device_for_icase = device;
-    if (device == VitaIoDevice::_INVALID) {
-        LOG_ERROR("Cannot find device for path: {}", path);
-        return IO_ERROR(unknown_device_error(path));
-    }
-
-    if ((device == VitaIoDevice::tty0) || (device == VitaIoDevice::tty1) || (device == VitaIoDevice::tty2) || (device == VitaIoDevice::tty3)) {
-        assert(flags >= 0);
+    if (is_terminal(path)) {
+        // The terminal can't be created
+        if ((flags & (SCE_O_CREAT | SCE_O_EXCL)) == (SCE_O_CREAT | SCE_O_EXCL))
+            return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
 
         auto tty_type = TTY_UNKNOWN;
         if (flags & SCE_O_RDONLY)
@@ -821,11 +767,16 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         {
             std::lock_guard lock(io.fd_mutex);
             fd = io.next_fd++;
-            io.tty_files.emplace(fd, tty_type);
+            io.tty_files.emplace(fd, TtyFile{ tty_type });
         }
 
-        LOG_TRACE_IF(log_file_op, "{}: Opening terminal {}:", export_name, device);
+        LOG_TRACE_IF(log_file_op, "{}: Opening terminal {}", export_name, path);
         return fd;
+    }
+
+    if (device == VitaIoDevice::_INVALID) {
+        LOG_ERROR("Cannot find device for path: {}", path);
+        return IO_ERROR(unknown_device_error(path));
     }
 
     const auto translated_path = translate_path(path, device, io.device_paths);
@@ -834,14 +785,9 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
-    auto system_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+    const auto system_path = find_host_path(io, device, translated_path, vita_fs_path);
     if (goes_through_file(system_path))
         return IO_ERROR(SCE_ERROR_ERRNO_ENOTDIR);
-    // A name finds its entry whatever its letter case, so the checks below see that entry
-    if (!host_exists(system_path) && io.case_isens_find_enabled) {
-        if (auto other_case = find_other_case(io, device_for_icase, translated_path, system_path); !other_case.empty())
-            system_path = std::move(other_case);
-    }
     if (host_is_directory(system_path)) {
         LOG_ERROR("Cannot open directory: {}", system_path);
         return IO_ERROR(SCE_ERROR_ERRNO_EISDIR);
@@ -935,7 +881,10 @@ int read_file(void *data, IOState &io, const SceUID fd, const SceSize size, cons
             return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
         if (size && !data)
             return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-        const auto read = file->read(data, 1, size);
+        const SceOff read = file->read_at(data, size, file->tell());
+        if (read < 0)
+            return IO_ERROR(host_open_error(errno));
+        file->advance(read);
         LOG_TRACE_IF(log_file_op && log_file_read, "{}: Reading {} bytes of fd {}", export_name, read, log_hex(fd));
         return static_cast<int>(read);
     }
@@ -947,7 +896,7 @@ int read_file(void *data, IOState &io, const SceUID fd, const SceSize size, cons
         const auto tty_file = io.tty_files.find(fd);
         if (tty_file != io.tty_files.end()) {
             tty_found = true;
-            tty_type = tty_file->second;
+            tty_type = tty_file->second.type;
         }
     }
     if (tty_found) {
@@ -964,14 +913,6 @@ int read_file(void *data, IOState &io, const SceUID fd, const SceSize size, cons
     return IO_ERROR(not_a_file(io, fd));
 }
 
-// Writes at the stream position and flushes, so the other descriptors of the file see the data at once
-static SceSSize write_and_flush(const FileStats &file, const void *data, SceSize size, const char *export_name) {
-    const SceOff written = file.write(data, 1, size);
-    if (std::fflush(file.get_file_pointer()) != 0)
-        return IO_ERROR(host_open_error(errno));
-    return static_cast<SceSSize>(written);
-}
-
 // A NULL data stands for a buffer that isn't mapped
 int write_file(SceUID fd, const void *data, const SceSize size, const IOState &io, const char *export_name) {
     if (fd < 0) {
@@ -986,7 +927,7 @@ int write_file(SceUID fd, const void *data, const SceSize size, const IOState &i
         const auto tty_file = io.tty_files.find(fd);
         if (tty_file != io.tty_files.end()) {
             tty_found = true;
-            tty_type = tty_file->second;
+            tty_type = tty_file->second.type;
         }
     }
     if (tty_found) {
@@ -1030,17 +971,14 @@ int write_file(SceUID fd, const void *data, const SceSize size, const IOState &i
     // A file made read only after the open refuses the writes from then on
     if (file->read_only)
         return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
-    if (file->get_open_mode() & SCE_O_APPEND) {
-        // An APPEND write goes to the end of the file and leaves the position where it was
-        const SceOff pos = file->tell();
-        file->seek(0, SCE_SEEK_END);
-        const SceSSize written = write_and_flush(*file, data, size, export_name);
-        file->seek(pos, SCE_SEEK_SET);
-        LOG_TRACE_IF(log_file_op, "{}: Appending to fd: {}, size: {}", export_name, log_hex(fd), size);
-        return static_cast<int>(written);
-    }
-    const SceSSize written = write_and_flush(*file, data, size, export_name);
-    LOG_TRACE_IF(log_file_op, "{}: Writing to fd: {}, size: {}", export_name, log_hex(fd), size);
+    // An APPEND write goes to the end of the file and leaves the position where it was
+    const bool append = file->get_open_mode() & SCE_O_APPEND;
+    const SceOff written = file->write_at(data, size, append ? file->size() : file->tell());
+    if (written < 0)
+        return IO_ERROR(host_open_error(errno));
+    if (!append)
+        file->advance(written);
+    LOG_TRACE_IF(log_file_op, "{}: {} fd: {}, size: {}", export_name, append ? "Appending to" : "Writing to", log_hex(fd), size);
     return static_cast<int>(written);
 }
 
@@ -1062,9 +1000,17 @@ int truncate_file(const SceUID fd, unsigned long long length, const IOState &io,
     return trunc;
 }
 
+static bool is_open_terminal(const IOState &io, const SceUID fd) {
+    const std::lock_guard lock(io.fd_mutex);
+    return io.tty_files.contains(fd);
+}
+
 // A seek needs an open file, a directory gives EBADF whatever the whence, then whence and the new position are checked
 SceOff seek_file(const SceUID fd, const SceOff offset, const SceIoSeekMode whence, IOState &io, const char *export_name) {
     const auto file = find_file(io, fd);
+    // A terminal takes a seek and has no position
+    if (!file && is_open_terminal(io, fd))
+        return 0;
     if (!file)
         return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     if (!(whence == SCE_SEEK_SET || whence == SCE_SEEK_CUR || whence == SCE_SEEK_END))
@@ -1102,44 +1048,43 @@ SceOff tell_file(IOState &io, const SceUID fd, const char *export_name) {
     return std_file->tell();
 }
 
-// The file of a pread or pwrite, or the error for a directory or a descriptor without that access
-static std::shared_ptr<FileStats> positioned_file(IOState &io, SceUID fd, int access, SceSSize &error, const char *export_name) {
-    {
-        const std::lock_guard<std::mutex> lock(io.fd_mutex);
-        if (io.dir_entries.contains(fd)) {
-            error = IO_ERROR(SCE_ERROR_ERRNO_EISDIR);
-            return nullptr;
-        }
-    }
+// The file of a pread or pwrite, or null and the result of the call: 0 for no bytes on any open
+// descriptor, else the error for a directory or a descriptor without that access
+static std::shared_ptr<FileStats> positioned_file(IOState &io, SceUID fd, int access, SceSize size, SceSSize &result, const char *export_name) {
     auto file = find_file(io, fd);
-    if (!file)
-        error = IO_ERROR(SCE_ERROR_ERRNO_EBADF);
-    else if (!(file->get_open_mode() & access)) {
-        error = IO_ERROR(SCE_ERROR_ERRNO_EACCES);
-        file = nullptr;
+    const bool is_dir = !file && find_dir(io, fd);
+    if (size == 0 && (file || is_dir || is_open_terminal(io, fd))) {
+        result = 0;
+        return nullptr;
     }
-    return file;
+    if (is_dir)
+        result = IO_ERROR(SCE_ERROR_ERRNO_EISDIR);
+    else if (!file)
+        result = IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    else if (!(file->get_open_mode() & access))
+        result = IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+    else
+        return file;
+    return nullptr;
 }
 
 // Reads at an offset under the file's lock, and the file position stays where it was. A NULL data
 // stands for a buffer that isn't mapped.
 SceSSize pread_file(IOState &io, SceUID fd, void *data, SceSize size, SceOff offset, const char *export_name) {
-    SceSSize error = 0;
-    const auto file = positioned_file(io, fd, SCE_O_RDONLY, error, export_name);
+    SceSSize result = 0;
+    const auto file = positioned_file(io, fd, SCE_O_RDONLY, size, result, export_name);
     if (!file)
-        return error;
-    if (size && !data)
+        return result;
+    if (!data)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
     if (offset < 0)
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
     std::lock_guard lock(file->mutex);
     if (file->closed)
         return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
-    const SceOff pos = file->tell();
-    if (!file->seek(offset, SCE_SEEK_SET))
-        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
-    const SceOff read = file->read(data, 1, size);
-    file->seek(pos, SCE_SEEK_SET);
+    const SceOff read = file->read_at(data, size, offset);
+    if (read < 0)
+        return IO_ERROR(host_open_error(errno));
     LOG_TRACE_IF(log_file_op && log_file_read, "{}: Reading {} bytes of fd {} at {}", export_name, read, log_hex(fd), log_hex(offset));
     return static_cast<SceSSize>(read);
 }
@@ -1147,11 +1092,11 @@ SceSSize pread_file(IOState &io, SceUID fd, void *data, SceSize size, SceOff off
 // Writes at an offset under the file's lock, also on an APPEND descriptor, and the file position
 // stays where it was. A NULL data stands for a buffer that isn't mapped.
 SceSSize pwrite_file(IOState &io, SceUID fd, const void *data, SceSize size, SceOff offset, const char *export_name) {
-    SceSSize error = 0;
-    const auto file = positioned_file(io, fd, SCE_O_WRONLY, error, export_name);
+    SceSSize result = 0;
+    const auto file = positioned_file(io, fd, SCE_O_WRONLY, size, result, export_name);
     if (!file)
-        return error;
-    if (size && !data)
+        return result;
+    if (!data)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
     if (offset < 0)
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
@@ -1161,13 +1106,11 @@ SceSSize pwrite_file(IOState &io, SceUID fd, const void *data, SceSize size, Sce
     const std::lock_guard write_lock(io.write_mutex);
     if (file->read_only)
         return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
-    const SceOff pos = file->tell();
-    if (!file->seek(offset, SCE_SEEK_SET))
-        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
-    const SceSSize written = write_and_flush(*file, data, size, export_name);
-    file->seek(pos, SCE_SEEK_SET);
+    const SceOff written = file->write_at(data, size, offset);
+    if (written < 0)
+        return IO_ERROR(host_open_error(errno));
     LOG_TRACE_IF(log_file_op, "{}: Writing to fd: {}, size: {}, at {}", export_name, log_hex(fd), size, log_hex(offset));
-    return written;
+    return static_cast<SceSSize>(written);
 }
 
 // The host pointer an io call gets for a guest buffer: null when the buffer isn't all mapped, so the
@@ -1293,7 +1236,7 @@ int ioctl_guest(IOState &io, const MemState &mem, SceUID fd, int cmd, Address in
     return result;
 }
 
-int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev_name, SceInt cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name) {
+int devctl_guest(const IOState &io, const MemState &mem, const fs::path &vita_fs_path, Address dev_name, SceInt cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name) {
     // The device name is copied with a limit of 0x400 bytes
     std::array<char, 0x400> name;
     if (dev_name) {
@@ -1317,6 +1260,9 @@ int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev_
         return RET_ERROR(SCE_ERROR_ERRNO_ENODEV);
     switch (cmd) {
     case SCE_IO_DEVCTL_GET_FREE_SPACE: {
+        // A game asks the AppMgr for the free space
+        if (io.game_level)
+            return RET_ERROR(SCE_ERROR_ERRNO_EUNSUP);
         // The short answer ends before the volume fields
         if (outlen != offsetof(SceIoDevInfo, serial) && outlen != sizeof(SceIoDevInfo))
             return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
@@ -1349,7 +1295,6 @@ int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev_
         return 0;
     }
     default:
-        // The free space query is the only command a game can use
         LOG_WARN("{}: devctl command {:#x} on {} refused", export_name, cmd, dev);
         return RET_ERROR(SCE_ERROR_ERRNO_EUNSUP);
     }
@@ -1357,47 +1302,27 @@ int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev_
 
 // Fills statp from the host entry at file_path with the permissions of its guest path, false when the host stat fails
 static bool stat_host_entry(const IOState &io, const fs::path &file_path, const char *guest_path, SceIoStat *statp) {
-    std::uint64_t last_access_time_ticks;
-    std::uint64_t creation_time_ticks;
-    std::uint64_t last_modification_time_ticks;
-
-#ifdef _WIN32
-    struct _stati64 sb;
-    if (_wstati64(file_path.generic_wstring().c_str(), &sb) < 0)
+    HostStat stat;
+    if (!stat_host(file_path, stat))
         return false;
-    const bool host_read_only = !(sb.st_mode & _S_IWRITE);
-#else
-    struct stat64 sb;
-    if (stat64(file_path.generic_string().c_str(), &sb) < 0)
-        return false;
-    const bool host_read_only = !(sb.st_mode & S_IWUSR);
-#endif
-
-    last_access_time_ticks = RTC_OFFSET + static_cast<uint64_t>(sb.st_atime) * VITA_CLOCKS_PER_SEC;
-    creation_time_ticks = RTC_OFFSET + static_cast<uint64_t>(sb.st_ctime) * VITA_CLOCKS_PER_SEC;
-    last_modification_time_ticks = RTC_OFFSET + static_cast<uint64_t>(sb.st_mtime) * VITA_CLOCKS_PER_SEC;
-
-#ifndef _WIN32
-#undef st_atime
-#undef st_mtime
-#undef st_ctime
-#endif
 
     // The attributes are left 0
-    statp->st_mode = entry_permissions(io, guest_path, host_read_only);
-    std::error_code type_error;
-    if (fs::is_regular_file(file_path, type_error)) {
-        statp->st_size = sb.st_size;
+    statp->st_mode = entry_permissions(io, guest_path, stat.read_only);
+    if (stat.is_file) {
+        statp->st_size = stat.size;
         statp->st_mode |= SCE_S_IFREG;
     }
-    if (host_is_directory(file_path)) {
+    if (stat.is_directory) {
         statp->st_size = IO_DIRECTORY_SIZE;
         statp->st_mode |= SCE_S_IFDIR;
     }
 
-    __RtcTicksToPspTime(&statp->st_atime, last_access_time_ticks);
-    __RtcTicksToPspTime(&statp->st_mtime, last_modification_time_ticks);
-    __RtcTicksToPspTime(&statp->st_ctime, creation_time_ticks);
+    const auto to_date = [](SceDateTime &date, const HostTime time) {
+        __RtcTicksToPspTime(&date, RTC_OFFSET + static_cast<uint64_t>(time));
+    };
+    to_date(statp->st_atime, stat.accessed);
+    to_date(statp->st_mtime, stat.modified);
+    to_date(statp->st_ctime, stat.created);
 
     return true;
 }
@@ -1417,42 +1342,16 @@ static int find_host_entry(IOState &io, const char *file, const fs::path &vita_f
         return SCE_ERROR_ERRNO_ENODEV;
     file = clean_file.c_str();
     auto device = device::get_device(file);
-    auto device_for_icase = device;
     if (device == VitaIoDevice::_INVALID) {
         LOG_ERROR("Cannot find device for path: {}", file);
         return unknown_device_error(file);
     }
 
     const auto translated_path = translate_path(file, device, io.device_paths);
-    file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
-
-    // A name the host can't hold isn't found
-    std::error_code exists_error;
-    if (!fs::exists(file_path, exists_error)) {
-        // A file used as a directory gives ENOTDIR once the case-insensitive lookup misses too
-        const int missing_error = goes_through_file(file_path) ? SCE_ERROR_ERRNO_ENOTDIR : SCE_ERROR_ERRNO_ENOENT;
-        if (io.case_isens_find_enabled) {
-            // Attempt a case-insensitive file search.
-            const auto original_file_path = file_path;
-            const auto cached_path = find_in_cache(io, string_utils::tolower(file_path.string()));
-            if (!cached_path.empty()) {
-                file_path = cached_path;
-                LOG_TRACE("Found cached filepath at {}", file_path);
-            } else {
-                const bool path_found = find_case_isens_path(io, device_for_icase, translated_path, file_path);
-                file_path = find_in_cache(io, string_utils::tolower(file_path.string()));
-                if (!file_path.empty() && path_found) {
-                    LOG_TRACE("Found file on case-sensitive filesystem at {}", file_path);
-                } else {
-                    LOG_ERROR("Missing file at {} (target path: {})", original_file_path, file);
-                    return missing_error;
-                }
-            }
-        } else {
-            LOG_ERROR("Missing file at {} (target path: {})", file_path, file);
-            return missing_error;
-        }
-    }
+    file_path = find_host_path(io, device, translated_path, vita_fs_path);
+    // A file used as a directory gives ENOTDIR
+    if (!host_exists(file_path))
+        return goes_through_file(file_path) ? SCE_ERROR_ERRNO_ENOTDIR : SCE_ERROR_ERRNO_ENOENT;
     return 0;
 }
 
@@ -1468,8 +1367,10 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
     // Holds the checked path, which the guest path below points into
     std::string clean_file;
     if (fd == invalid_fd) {
-        if (const int error = find_host_entry(io, file, vita_fs_path, clean_file, file_path); error != 0)
+        if (const int error = find_host_entry(io, file, vita_fs_path, clean_file, file_path); error != 0) {
+            LOG_ERROR("Missing file at {} (target path: {})", file_path, file ? file : "");
             return IO_ERROR(error);
+        }
         file = clean_file.c_str();
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting file: {} ({})", export_name, file, file_path);
         guest_path = file;
@@ -1527,14 +1428,18 @@ static int check_stat_change(const IOState &io, const SceIoStat &stat, const int
     return 0;
 }
 
-// Sets the modification time and the mode of a chstat, Vita3K doesn't store the creation and access times
+// Sets the times and the mode of a chstat
 static int apply_stat_change(IOState &io, const fs::path &host_path, const SceIoStat &stat, const int bits) {
-    if (bits & SCE_CST_MT) {
-        const auto seconds = static_cast<std::time_t>((__RtcPspTimeToTicks(&stat.st_mtime) - RTC_OFFSET) / VITA_CLOCKS_PER_SEC);
-        std::error_code error;
-        fs::last_write_time(host_path, fs_utils::from_time_t(seconds), error);
-        if (error)
-            return host_open_error(error.default_error_condition().value());
+    const auto to_host = [&](const SceDateTime &date, const int bit) -> std::optional<HostTime> {
+        if (!(bits & bit))
+            return std::nullopt;
+        return static_cast<HostTime>(__RtcPspTimeToTicks(&date) - RTC_OFFSET);
+    };
+    if (bits & (SCE_CST_CT | SCE_CST_MT | SCE_CST_AT)) {
+        // The write lock keeps a mode change away while a read only entry gets its times
+        const std::lock_guard write_lock(io.write_mutex);
+        if (const int error = set_host_times(host_path, to_host(stat.st_ctime, SCE_CST_CT), to_host(stat.st_atime, SCE_CST_AT), to_host(stat.st_mtime, SCE_CST_MT)); error != 0)
+            return host_open_error(error);
     }
     if (bits & SCE_CST_MODE)
         return set_read_only_with_open_files(io, host_path, *entry_read_only(io, stat.st_mode));
@@ -1562,18 +1467,11 @@ int change_stat(IOState &io, const char *path, const SceIoStat *stat, const int 
         return IO_ERROR(error);
     path = clean_path.c_str();
     auto device = device::get_device(path);
-    const auto device_for_icase = device;
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));
     const auto translated_path = translate_path(path, device, io.device_paths);
-    auto host_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
-    // A name the host can't hold isn't found
-    std::error_code exists_error;
-    if (!fs::exists(host_path, exists_error) && io.case_isens_find_enabled) {
-        if (auto other_case = find_other_case(io, device_for_icase, translated_path, host_path); !other_case.empty())
-            host_path = std::move(other_case);
-    }
-    if (!fs::exists(host_path, exists_error))
+    const auto host_path = find_host_path(io, device, translated_path, vita_fs_path);
+    if (!host_exists(host_path))
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
 
     if (is_read_only_mount(device::get_device(resolved_guest_path(path))) || (io.game_level && is_read_only_root(path)))
@@ -1746,7 +1644,7 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
-    const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+    const auto emulated_path = find_host_path(io, device, translated_path, vita_fs_path);
     // The parent is checked before the name is looked up
     if (const int error = check_parent_access(io, file, emulated_path); error != 0)
         return IO_ERROR(error);
@@ -1785,6 +1683,14 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
     std::string clean_new_name;
     if (const int error = check_path_names(new_name, clean_new_name); error != 0)
         return IO_ERROR(error);
+    // A new name with no device stays in the directory of the old one, and can't name another
+    if (!clean_new_name.empty() && !clean_new_name.contains(':')) {
+        if (std::ranges::any_of(clean_new_name, is_path_separator))
+            return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+        const std::string beside = clean_old_name.substr(0, clean_old_name.find_last_of("/:") + 1) + clean_new_name;
+        if (const int error = check_path_names(beside.c_str(), clean_new_name); error != 0)
+            return IO_ERROR(error);
+    }
     new_name = clean_new_name.c_str();
     auto old_device = device::get_device(old_name);
     if (old_device == VitaIoDevice::_INVALID) {
@@ -1811,7 +1717,7 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
     }
 
     // Each parent is checked before the name in it is looked up
-    const auto emulated_old_path = device::construct_emulated_path(old_device, translated_old_path, vita_fs_path, io.redirect_stdio);
+    const auto emulated_old_path = find_host_path(io, old_device, translated_old_path, vita_fs_path);
     if (const int error = check_parent_access(io, old_name, emulated_old_path); error != 0)
         return IO_ERROR(error);
     if (!host_exists(emulated_old_path)) {
@@ -1819,7 +1725,7 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
-    const auto emulated_new_path = device::construct_emulated_path(new_device, translated_new_path, vita_fs_path, io.redirect_stdio);
+    const auto emulated_new_path = find_host_path(io, new_device, translated_new_path, vita_fs_path);
     if (const int error = check_parent_access(io, new_name, emulated_new_path); error != 0)
         return IO_ERROR(error);
     // A rename never replaces an entry, the source itself included
@@ -1862,42 +1768,18 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
         return IO_ERROR(error);
     path = clean_path.c_str();
     auto device = device::get_device(path);
-    auto device_for_icase = device;
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));
     const auto translated_path = translate_path(path, device, io.device_paths);
 
-    const auto entry_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
-    if (host_exists(entry_path) && !host_is_directory(entry_path))
-        return IO_ERROR(SCE_ERROR_ERRNO_ENOTDIR);
-    auto dir_path = entry_path / "";
-    if (!host_exists(dir_path)) {
-        if (io.case_isens_find_enabled) {
-            // Attempt a case-insensitive file search.
-            const auto original_dir_path = dir_path;
-            const auto cached_path = find_in_cache(io, string_utils::tolower(dir_path.string()));
-            if (!cached_path.empty()) {
-                dir_path = cached_path;
-                LOG_TRACE("Found cached directory path at {}", dir_path);
-            } else {
-                const bool path_found = find_case_isens_path(io, device_for_icase, translated_path, dir_path);
-                dir_path = find_in_cache(io, string_utils::tolower(dir_path.string().substr(0, dir_path.string().size() - 1)));
-                if (!dir_path.empty() && path_found) {
-                    LOG_TRACE("Found directory on case-sensitive filesystem at {}", dir_path);
-                } else {
-                    LOG_ERROR("Directory does not exist at {} (target path: {})", original_dir_path, path);
-                    return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
-                }
-            }
-        } else {
-            LOG_ERROR("Directory does not exist at: {} (target path: {})", dir_path, path);
-            return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
-        }
+    const auto entry_path = find_host_path(io, device, translated_path, vita_fs_path);
+    if (!host_exists(entry_path)) {
+        LOG_ERROR("Directory does not exist at {} (target path: {})", entry_path, path);
+        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
-
-    // A differently cased name found above can be a file
-    if (!host_is_directory(dir_path))
+    if (!host_is_directory(entry_path))
         return IO_ERROR(SCE_ERROR_ERRNO_ENOTDIR);
+    const auto dir_path = entry_path / "";
     const DirPtr opened = create_shared_dir(dir_path);
     if (!opened) {
         LOG_ERROR("Failed to open directory at: {} (target path: {})", dir_path, path);
@@ -1988,7 +1870,7 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
-    const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+    const auto emulated_path = find_host_path(io, device, translated_path, vita_fs_path);
     if (recursive) {
         // The directories are made only on a mount that can be written
         if (is_read_only_mount(device::get_device(resolved_guest_path(dir))))
@@ -2069,7 +1951,7 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
 
     LOG_TRACE_IF(log_file_op, "{}: Removing dir {} ({})", export_name, dir, device::construct_normalized_path(device, translated_path));
 
-    const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+    const auto emulated_path = find_host_path(io, device, translated_path, vita_fs_path);
 
     // The save data remove calls pass a file or a directory, and remove it with what it holds
     if (recursive) {
