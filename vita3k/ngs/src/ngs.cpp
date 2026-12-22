@@ -40,6 +40,12 @@ bool Patch::is_active() const {
     return output_sub_index != -1;
 }
 
+void Patch::disconnect() {
+    output_sub_index = -1;
+    // The destination may be released while the patch waits for its next use
+    dest = nullptr;
+}
+
 void VoiceInputManager::init(const uint32_t granularity, const uint16_t total_input) {
     inputs.resize(total_input);
 
@@ -134,26 +140,40 @@ SceNgsBufferInfo *ModuleData::lock_params(const MemState &mem) {
 bool ModuleData::unlock_params(const MemState &mem) {
     const std::lock_guard<std::mutex> guard(*parent->voice_mutex);
 
+    // Without a lock there are no parameters from before it to compare with
+    if (!(flags & PARAMS_LOCK))
+        return false;
+
     parent->rack->modules[index]->on_param_change(mem, *this);
+    flags &= ~PARAMS_LOCK;
 
-    if (flags & PARAMS_LOCK) {
-        flags &= ~PARAMS_LOCK;
-        return true;
-    }
-
-    return false;
+    return true;
 }
 
-void ModuleData::invoke_callback(KernelState &kernel, const MemState &mem, const SceUID thread_id, const uint32_t reason1,
-    const uint32_t reason2, Address reason_ptr) {
-    return parent->invoke_callback(kernel, mem, thread_id, callback, user_data, parent->rack->modules[index]->module_id(),
-        reason1, reason2, reason_ptr);
+bool ModuleData::invoke_callback(KernelState &kernel, const MemState &mem, const SceUID thread_id, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock,
+    const uint32_t reason1, const uint32_t reason2, Address reason_ptr) {
+    if (!callback)
+        return true;
+
+    const Ptr<void> function = callback;
+    SceNgsCallbackInfo info = parent->callback_info(mem, user_data, parent->rack->modules[index]->module_id());
+    info.callback_reason = reason1;
+    info.callback_reason_2 = reason2;
+    info.callback_ptr = Ptr<void>(reason_ptr);
+    const uint32_t playback_id = parent->playback_id;
+
+    voice_lock.unlock();
+    scheduler_lock.unlock();
+    ngs::invoke_callback(kernel, mem, thread_id, function, info);
+    scheduler_lock.lock();
+    voice_lock.lock();
+
+    return parent->playback_id == playback_id && parent->state == VOICE_STATE_ACTIVE;
 }
 
 void Voice::init(Rack *mama) {
     rack = mama;
     state = VoiceState::VOICE_STATE_AVAILABLE;
-    is_pending = false;
     is_paused = false;
     is_keyed_off = false;
 
@@ -228,7 +248,7 @@ bool Voice::remove_patch(const MemState &mem, const Ptr<Patch> patch) {
         return false;
 
     // Try to unroute. Free the destination index
-    patch.get(mem)->output_sub_index = -1;
+    patch.get(mem)->disconnect();
 
     return true;
 }
@@ -316,26 +336,24 @@ bool Voice::set_preset(const MemState &mem, const SceNgsVoicePreset *preset) {
     return true;
 }
 
-void Voice::invoke_callback(KernelState &kernel, const MemState &mem, const SceUID thread_id, Ptr<void> callback, Ptr<void> user_data,
-    const uint32_t module_id, const uint32_t reason1, const uint32_t reason2, Address reason_ptr) {
-    if (!callback) {
-        return;
-    }
+SceNgsCallbackInfo Voice::callback_info(const MemState &mem, Ptr<void> user_data, const uint32_t module_id) {
+    return {
+        .voice_handle = Ptr<void>(this, mem),
+        .rack_handle = Ptr<void>(rack, mem),
+        .module_id = module_id,
+        .userdata = user_data,
+    };
+}
 
+void invoke_callback(KernelState &kernel, const MemState &mem, const SceUID thread_id, Ptr<void> callback, const SceNgsCallbackInfo &info) {
+    // A function is called with its stack aligned to 8 bytes
+    constexpr size_t stack_size = align(sizeof(SceNgsCallbackInfo), 8);
     const ThreadStateRef thread = kernel.get_thread(thread_id);
-    const Address callback_info_addr = thread->cpu->stack_alloc(sizeof(SceNgsCallbackInfo));
+    const Address info_addr = thread->cpu->stack_alloc(stack_size);
+    *Ptr<SceNgsCallbackInfo>(info_addr).get(mem) = info;
 
-    SceNgsCallbackInfo *info = Ptr<SceNgsCallbackInfo>(callback_info_addr).get(mem);
-    info->rack_handle = Ptr<void>(rack, mem);
-    info->voice_handle = Ptr<void>(this, mem);
-    info->module_id = module_id;
-    info->callback_reason = reason1;
-    info->callback_reason_2 = reason2;
-    info->callback_ptr = Ptr<void>(reason_ptr);
-    info->userdata = user_data;
-
-    thread->call_guest(callback.address(), { callback_info_addr });
-    thread->cpu->stack_free(sizeof(SceNgsCallbackInfo));
+    thread->call_guest(callback.address(), { info_addr });
+    thread->cpu->stack_free(stack_size);
 }
 
 uint32_t System::get_required_memspace_size(SceNgsSystemInitParams *parameters) {
@@ -359,7 +377,8 @@ bool init(State &ngs, MemState &mem) {
 
 void deinit(State &ngs, MemState &mem) {
     while (!ngs.systems.empty()) {
-        release_system(ngs, mem, ngs.systems.back());
+        System *system = ngs.systems.back();
+        release_system(ngs, mem, system, std::unique_lock(system->voice_scheduler.mutex));
     }
 
     Atrac9Module::free_swr_contexts();
@@ -372,7 +391,7 @@ bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parame
     System *sys = memspace.cast<System>().get(mem);
     sys = new (sys) System(memspace, memspace_size);
 
-    sys->racks.resize(parameters->max_racks);
+    sys->racks.reserve(parameters->max_racks);
 
     sys->max_voices = parameters->max_voices;
     sys->granularity = parameters->granularity;
@@ -383,25 +402,21 @@ bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parame
         return false;
     }
 
+    const std::lock_guard<std::mutex> guard(ngs.mutex);
     ngs.systems.push_back(sys);
     return true;
 }
 
-void release_system(State &ngs, const MemState &mem, System *system) {
-    // this function assumes no ngs mutex is being held
-    for (Rack *rack : system->racks) {
-        if (!rack)
-            continue;
-        for (const auto &voice : rack->voices) {
-            system->voice_scheduler.deque_voice(voice.get(mem));
-            voice.get(mem)->~Voice();
-        }
-        rack->~Rack();
+void release_system(State &ngs, const MemState &mem, System *system, std::unique_lock<std::recursive_mutex> lock) {
+    while (!system->racks.empty())
+        release_rack(mem, system, system->racks.back());
+    lock.unlock();
+
+    {
+        // Whoever goes through the systems is done with this one after this
+        const std::lock_guard<std::mutex> guard(ngs.mutex);
+        vector_utils::erase_first(ngs.systems, system);
     }
-
-    system->racks.clear();
-
-    vector_utils::erase_first(ngs.systems, system);
     system->~System();
 }
 
@@ -423,6 +438,7 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
     rack->channels_per_voice = description->channels_per_voice;
     rack->max_patches_per_input = description->max_patches_per_input;
     rack->patches_per_output = description->patches_per_output;
+    rack->user_data = description->user_data;
 
     // Alloc spaces for voice
     rack->voices.resize(description->voice_count);
@@ -453,20 +469,24 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
         }
     }
 
+    const std::lock_guard<std::recursive_mutex> guard(system->voice_scheduler.mutex);
     system->racks.push_back(rack);
 
     return true;
 }
 
-void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack) {
-    // this function should only be called outside of ngs update and with the scheduler mutex acquired (except when releasing the system)
+void release_rack(const MemState &mem, System *system, Rack *rack) {
     if (!rack)
         return;
 
-    // remove all queued voices
     for (const auto &voice : rack->voices) {
         Voice *v = voice.get(mem);
-        system->voice_scheduler.deque_voice(voice.get(mem));
+        system->voice_scheduler.deque_voice(v);
+        // The voices of the other racks lose their patches to this one
+        system->voice_scheduler.disconnect(mem, v);
+    }
+    for (const auto &voice : rack->voices) {
+        Voice *v = voice.get(mem);
         // clean up host resources per voice before destroying
         for (size_t i = 0; i < rack->modules.size() && i < v->datas.size(); i++) {
             if (rack->modules[i])
@@ -481,6 +501,20 @@ void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack) {
 
     // free pointer memory
     rack->~Rack();
+}
+
+bool remove_patch(State &ngs, const MemState &mem, Ptr<Patch> patch) {
+    const std::lock_guard<std::mutex> guard(ngs.mutex);
+    for (System *system : ngs.systems) {
+        const std::lock_guard<std::recursive_mutex> scheduler_guard(system->voice_scheduler.mutex);
+        for (const Rack *rack : system->racks) {
+            for (const auto &voice : rack->voices) {
+                if (voice.get(mem)->remove_patch(mem, patch))
+                    return true;
+            }
+        }
+    }
+    return false;
 }
 
 Ptr<VoiceDefinition> get_voice_definition(State &ngs, MemState &mem, ngs::BussType type) {

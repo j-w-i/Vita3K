@@ -31,6 +31,7 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
 		tests/codec_tests.cpp
 		tests/ngs_test.h
 		tests/scheduler_tests.cpp
+		tests/voice_tests.cpp
 	)
 
 	target_link_libraries(ngs-tests PRIVATE ngs cpu googletest kernel mem util)

@@ -71,7 +71,7 @@ void Atrac9Module::on_param_change(const MemState &mem, ModuleData &data) {
     }
 }
 
-bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, const SceNgsAT9Params *params, SceNgsAT9States *state, Atrac9LogicalState *logical, Atrac9RuntimeState *runtime, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock) {
+Atrac9Module::DecodeResult Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, const SceNgsAT9Params *params, SceNgsAT9States *state, Atrac9LogicalState *logical, Atrac9RuntimeState *runtime, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock) {
     const SceNgsAT9BufferParams &bufparam = params->buffer_params[state->current_buffer];
 
     const bool config_changed = (params->config_data != logical->decoder_config);
@@ -92,8 +92,7 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
     if (state->current_byte_position_in_buffer >= bufparam.bytes_count) {
         const int32_t prev_index = state->current_buffer;
 
-        voice_lock.unlock();
-        scheduler_lock.unlock();
+        bool still_playing;
 
         logical->current_loop_count++;
         state->current_byte_position_in_buffer = 0;
@@ -105,26 +104,20 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
             if ((state->current_buffer == -1)
                 || !params->buffer_params[state->current_buffer].buffer
                 || (params->buffer_params[state->current_buffer].bytes_count == 0)) {
-                data.invoke_callback(kern, mem, thread_id, SCE_NGS_AT9_END_OF_DATA, 0, 0);
-
                 // we are done
-                scheduler_lock.lock();
-                voice_lock.lock();
-                return false;
+                still_playing = data.invoke_callback(kern, mem, thread_id, scheduler_lock, voice_lock, SCE_NGS_AT9_END_OF_DATA, 0, 0);
+                return still_playing ? DecodeResult::Finished : DecodeResult::Interrupted;
             } else {
-                data.invoke_callback(kern, mem, thread_id, SCE_NGS_AT9_SWAPPED_BUFFER, prev_index,
+                still_playing = data.invoke_callback(kern, mem, thread_id, scheduler_lock, voice_lock, SCE_NGS_AT9_SWAPPED_BUFFER, prev_index,
                     params->buffer_params[state->current_buffer].buffer.address());
             }
         } else {
-            data.invoke_callback(kern, mem, thread_id, SCE_NGS_AT9_LOOPED_BUFFER, logical->current_loop_count,
+            still_playing = data.invoke_callback(kern, mem, thread_id, scheduler_lock, voice_lock, SCE_NGS_AT9_LOOPED_BUFFER, logical->current_loop_count,
                 params->buffer_params[state->current_buffer].buffer.address());
         }
 
-        scheduler_lock.lock();
-        voice_lock.lock();
-
         // re-call this function
-        return true;
+        return still_playing ? DecodeResult::More : DecodeResult::Interrupted;
     }
 
     // now we are sure we have a buffer with some data in it
@@ -142,7 +135,7 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
         if (logical->superframe_staging.size() < superframe_size) {
             // continue getting data
             state->current_byte_position_in_buffer = bufparam.bytes_count;
-            return true;
+            return DecodeResult::More;
         }
 
         // make the byte position negative, will be positive at the end
@@ -171,7 +164,7 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
         }
 
         state->current_byte_position_in_buffer += 2 * sizeof(uint32_t);
-        return true;
+        return DecodeResult::More;
     }
 
     // if the superframe is across two buffers, I don't know how to interpret the skipped samples (which are in the middle of the frame)...
@@ -197,7 +190,6 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
     bool got_decode_error = false;
 
     // decode a whole superframe at a time
-    const int32_t superframe_start_position = state->current_byte_position_in_buffer;
     const uint8_t *const superframe_end = input + superframe_size;
     uint32_t decoded_superframe_pos = 0;
     for (uint32_t frame = 0; frame < runtime->decoder->get(DecoderQuery::AT9_FRAMES_IN_SUPERFRAME); frame++) {
@@ -282,30 +274,25 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
         logical->decoded_pcm.append_bytes(runtime->decoded_superframe_samples.data() + decoded_start_offset * sizeof(float) * 2, decoded_size);
     }
 
-    if (got_decode_error) {
-        const int32_t error_position = state->current_byte_position_in_buffer;
-        const auto error_buffer_address = params->buffer_params[state->current_buffer].buffer.address();
-        voice_lock.unlock();
-        scheduler_lock.unlock();
-
-        data.invoke_callback(kern, mem, thread_id, SCE_NGS_AT9_DECODE_ERROR, error_position, error_buffer_address);
-
-        scheduler_lock.lock();
-        voice_lock.lock();
-
-        // flush or we'll get an error next time we want to decode
-        runtime->decoder->flush();
-    }
-
     logical->superframe_staging.clear();
 
     state->samples_generated_since_key_on += decoded_size * params->channels;
     state->samples_generated_total += decoded_size * params->channels;
     state->bytes_consumed_since_key_on += superframe_size;
     state->total_bytes_consumed += superframe_size;
+    if (got_decode_error) {
+        // flush or we'll get an error next time we want to decode
+        runtime->decoder->flush();
+    }
     runtime->decoder->export_state(&logical->saved_state);
 
-    return true;
+    // The state is complete before the callback, which may stop the voice and play it again
+    if (got_decode_error
+        && !data.invoke_callback(kern, mem, thread_id, scheduler_lock, voice_lock, SCE_NGS_AT9_DECODE_ERROR, state->current_byte_position_in_buffer, bufparam.buffer.address())) {
+        return DecodeResult::Interrupted;
+    }
+
+    return DecodeResult::More;
 }
 
 bool Atrac9Module::process(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock) {
@@ -325,10 +312,13 @@ bool Atrac9Module::process(KernelState &kern, const MemState &mem, const SceUID 
     bool is_finished = false;
     // call decode more data until we either have an error or reached end of data
     while (static_cast<int32_t>(logical->decoded_pcm.available_frames()) < data.parent->rack->system->granularity) {
-        if (!decode_more_data(kern, mem, thread_id, data, params, state, logical, runtime, scheduler_lock, voice_lock)) {
-            is_finished = true;
+        const DecodeResult result = decode_more_data(kern, mem, thread_id, data, params, state, logical, runtime, scheduler_lock, voice_lock);
+        if (result != DecodeResult::More) {
+            is_finished = result == DecodeResult::Finished;
             break;
         }
+        // A callback may have locked or unlocked the parameters
+        params = data.get_parameters<SceNgsAT9Params>(mem);
     }
 
     const uint32_t granularity = static_cast<uint32_t>(data.parent->rack->system->granularity);

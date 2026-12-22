@@ -25,6 +25,7 @@
 #include <ranges>
 #include <unordered_map>
 #include <util/vector_utils.h>
+#include <utility>
 
 namespace ngs {
 
@@ -89,11 +90,14 @@ void VoiceScheduler::deque_insert(const MemState &mem, Voice *voice) {
 
 bool VoiceScheduler::play(const MemState &mem, Voice *voice) {
     const std::lock_guard<std::recursive_mutex> guard(mutex);
-    if (voice->state != VOICE_STATE_AVAILABLE)
+    if (voice->state != VOICE_STATE_AVAILABLE || voice->rack->is_releasing)
         return false;
 
-    // Transition
-    voice->transition(mem, VOICE_STATE_ACTIVE);
+    {
+        const std::lock_guard<std::mutex> voice_guard(*voice->voice_mutex);
+        voice->playback_id++;
+        voice->transition(mem, VOICE_STATE_ACTIVE);
+    }
 
     // Should Enqueue
     if (!voice->is_paused)
@@ -104,6 +108,7 @@ bool VoiceScheduler::play(const MemState &mem, Voice *voice) {
 
 bool VoiceScheduler::pause(const MemState &mem, Voice *voice) {
     const std::lock_guard<std::recursive_mutex> guard(mutex);
+    const std::lock_guard<std::mutex> voice_guard(*voice->voice_mutex);
     if (!voice->is_paused) {
         voice->is_paused = true;
 
@@ -118,6 +123,7 @@ bool VoiceScheduler::pause(const MemState &mem, Voice *voice) {
 
 bool VoiceScheduler::resume(const MemState &mem, Voice *voice) {
     const std::lock_guard<std::recursive_mutex> guard(mutex);
+    const std::lock_guard<std::mutex> voice_guard(*voice->voice_mutex);
     if (!voice->is_paused) {
         return false;
     }
@@ -130,16 +136,22 @@ bool VoiceScheduler::resume(const MemState &mem, Voice *voice) {
     return true;
 }
 
-bool VoiceScheduler::stop(const MemState &mem, Voice *voice) {
-    const std::lock_guard<std::recursive_mutex> guard(mutex);
-    if (voice->state != VOICE_STATE_ACTIVE && voice->state != VOICE_STATE_FINALIZING)
-        return false;
-
+void VoiceScheduler::end_playback(const MemState &mem, Voice *voice) {
+    voice->playback_id++;
     voice->is_keyed_off = false;
     voice->transition(mem, VOICE_STATE_AVAILABLE);
     deque_voice(voice);
 
     voice->is_paused = false;
+}
+
+bool VoiceScheduler::stop(const MemState &mem, Voice *voice) {
+    const std::lock_guard<std::recursive_mutex> guard(mutex);
+    if (voice->state != VOICE_STATE_ACTIVE && voice->state != VOICE_STATE_FINALIZING)
+        return false;
+
+    const std::lock_guard<std::mutex> voice_guard(*voice->voice_mutex);
+    end_playback(mem, voice);
 
     return true;
 }
@@ -149,17 +161,44 @@ bool VoiceScheduler::off(const MemState &mem, Voice *voice) {
     if (voice->state != VOICE_STATE_ACTIVE)
         return false;
 
-    voice->is_keyed_off = true;
-    voice->transition(mem, VOICE_STATE_FINALIZING);
+    {
+        const std::lock_guard<std::mutex> voice_guard(*voice->voice_mutex);
+        voice->is_keyed_off = true;
+        voice->transition(mem, VOICE_STATE_FINALIZING);
+    }
     if (voice->is_paused)
         deque_insert(mem, voice);
 
     return true;
 }
 
+bool VoiceScheduler::begin_release(const MemState &mem, Rack *rack) {
+    const std::lock_guard<std::recursive_mutex> guard(mutex);
+    if (rack->is_releasing)
+        return false;
+
+    rack->is_releasing = true;
+    for (const auto &voice : rack->voices)
+        stop(mem, voice.get(mem));
+    return true;
+}
+
+void VoiceScheduler::release_at_update_end(Rack *rack, Ptr<void> callback) {
+    const std::lock_guard<std::recursive_mutex> guard(mutex);
+    rack_releases.push_back({ rack, callback });
+}
+
+void VoiceScheduler::wait_for_updates(std::unique_lock<std::recursive_mutex> &lock) {
+    // Another update may begin before this thread gets the mutex back from the one that ended
+    updates_ended.wait(lock, [this] { return !is_updating(); });
+}
+
 void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID thread_id) {
     std::unique_lock<std::recursive_mutex> scheduler_lock(mutex);
-    is_updating = true;
+    updates_running++;
+
+    // The callbacks to call at the end, with what they are given. Their voices and racks may be gone then.
+    std::vector<std::pair<Ptr<void>, SceNgsCallbackInfo>> callbacks;
 
     // make a copy of the queue, this way we have no issue if it is modified in a callback
     std::vector<ngs::Voice *> queue_copy = queue;
@@ -172,9 +211,15 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
     for (ngs::Voice *voice : queue_copy) {
         // Modify the state, in peace....
         std::unique_lock<std::mutex> voice_lock(*voice->voice_mutex);
+
+        // A callback may have let the voice be stopped or paused since the copy was made
+        const bool keyed_off = voice->state == VOICE_STATE_FINALIZING;
+        if (!keyed_off && (voice->state != VOICE_STATE_ACTIVE || voice->is_paused))
+            continue;
+
         memset(voice->products, 0, sizeof(voice->products));
 
-        const bool keyed_off = voice->state == VOICE_STATE_FINALIZING;
+        const uint32_t playback_id = voice->playback_id;
         bool finished = keyed_off;
         uint32_t finished_module = 0;
 
@@ -184,22 +229,13 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
                     finished = true;
                     finished_module = voice->rack->modules[i]->module_id();
                 }
+                if (voice->playback_id != playback_id)
+                    break;
             }
         }
-        if (finished) {
-            voice->is_keyed_off = true;
-            voice->transition(mem, VOICE_STATE_FINALIZING);
-            if (voice->finished_callback) {
-                voice_lock.unlock();
-                scheduler_lock.unlock();
-                voice->invoke_callback(kern, mem, thread_id, voice->finished_callback, voice->finished_callback_user_data, finished_module);
-                scheduler_lock.lock();
-                voice_lock.lock();
-            }
-            voice->is_keyed_off = false;
-
-            stop(mem, voice);
-        }
+        // The voice was stopped in a callback of its own. If it plays again, that begins with the next update.
+        if (voice->playback_id != playback_id)
+            continue;
 
         for (size_t i = 0; i < voice->rack->vdef->output_count; i++) {
             if (voice->products[i].data)
@@ -207,24 +243,31 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
         }
 
         voice->frame_count++;
-    }
 
-    while (!operations_pending.empty()) {
-        OperationPending &op = operations_pending.front();
-
-        switch (op.type) {
-        case PendingType::ReleaseRack:
-            release_rack(*op.release_data.state, mem, op.system, op.release_data.rack);
-            // run callback (we know it is defined)
-            kern.get_thread(thread_id)->call_guest(op.release_data.callback, { Ptr<void>(op.release_data.rack, mem).address() });
-            break;
+        if (finished) {
+            voice->is_keyed_off = true;
+            voice->transition(mem, VOICE_STATE_FINALIZING);
+            // The voice is already free for its finished callback, which may play it again
+            end_playback(mem, voice);
+            if (voice->finished_callback)
+                callbacks.emplace_back(voice->finished_callback, voice->callback_info(mem, voice->finished_callback_user_data, finished_module));
         }
-
-        operations_pending.pop();
     }
 
-    is_updating = false;
-    condvar.notify_all();
+    updates_running--;
+    // An update this one ran inside of, or next to, may still use the racks
+    if (!is_updating()) {
+        for (const RackRelease &release : std::exchange(rack_releases, {})) {
+            callbacks.emplace_back(release.callback, SceNgsCallbackInfo{ .rack_handle = Ptr<void>(release.rack, mem), .userdata = release.rack->user_data });
+            release_rack(mem, release.rack->system, release.rack);
+        }
+        updates_ended.notify_all();
+    }
+    scheduler_lock.unlock();
+
+    // The system may be released from here on
+    for (const auto &[callback, info] : callbacks)
+        invoke_callback(kern, mem, thread_id, callback, info);
 }
 
 int32_t VoiceScheduler::get_position(Voice *v) {
@@ -282,5 +325,22 @@ std::expected<Ptr<Patch>, PatchError> VoiceScheduler::patch(const MemState &mem,
         sort_queue(mem);
 
     return patch;
+}
+
+void VoiceScheduler::disconnect(const MemState &mem, Voice *voice) {
+    const std::lock_guard<std::recursive_mutex> guard(mutex);
+    for (const Rack *rack : voice->rack->system->racks) {
+        for (const auto &source_ptr : rack->voices) {
+            Voice *source = source_ptr.get(mem);
+            const std::lock_guard<std::mutex> source_guard(*source->voice_mutex);
+            for (const auto &patches : source->patches) {
+                for (const auto &patch_ptr : patches) {
+                    Patch *patch = patch_ptr.get(mem);
+                    if (patch && patch->is_active() && (source == voice || patch->dest.get(mem) == voice))
+                        patch->disconnect();
+                }
+            }
+        }
+    }
 }
 } // namespace ngs

@@ -60,6 +60,8 @@ struct Patch {
     float volume_matrix[2][2];
 
     bool is_active() const;
+    // Frees the slot of the source
+    void disconnect();
 };
 
 struct ModuleLogicalState {
@@ -209,8 +211,11 @@ struct ModuleData {
         return info.data.cast<T>().get(mem);
     }
 
-    void invoke_callback(KernelState &kern, const MemState &mem, const SceUID thread_id, const uint32_t reason1,
-        const uint32_t reason2, Address reason_ptr);
+    // Calls the module's callback, if it has one, with both locks released meanwhile. Returns whether
+    // the voice still plays the same sound after it. If not, it was stopped, keyed off or played again,
+    // which reset the module's state, and the module must end its processing without changing it.
+    [[nodiscard]] bool invoke_callback(KernelState &kern, const MemState &mem, const SceUID thread_id, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock,
+        const uint32_t reason1, const uint32_t reason2, Address reason_ptr);
 
     SceNgsBufferInfo *lock_params(const MemState &mem);
     bool unlock_params(const MemState &mem);
@@ -281,10 +286,11 @@ struct Voice {
 
     std::vector<ModuleData> datas;
     VoiceState state;
-    bool is_pending;
     bool is_paused;
     bool is_keyed_off;
     uint32_t frame_count;
+    // Changes each time the voice is played or stopped, so it tells one playback from the next
+    uint32_t playback_id = 0;
 
     using Patches = std::vector<Ptr<Patch>>;
 
@@ -311,9 +317,12 @@ struct Voice {
     SceInt32 parse_params_block(const MemState &mem, const SceNgsModuleParamHeader *header, const SceUInt32 size);
     bool set_preset(const MemState &mem, const SceNgsVoicePreset *preset);
 
-    void invoke_callback(KernelState &kernel, const MemState &mem, const SceUID thread_id, Ptr<void> callback, Ptr<void> user_data,
-        const uint32_t module_id, const uint32_t reason = 0, const uint32_t reason2 = 0, Address reason_ptr = 0);
+    // What a callback about this voice is given, module_id is the module it comes from or that ended the voice
+    SceNgsCallbackInfo callback_info(const MemState &mem, Ptr<void> user_data, const uint32_t module_id);
 };
+
+// Calls a guest callback on the thread, which must hold no lock of NGS
+void invoke_callback(KernelState &kernel, const MemState &mem, const SceUID thread_id, Ptr<void> callback, const SceNgsCallbackInfo &info);
 
 struct System;
 
@@ -324,6 +333,10 @@ struct Rack : public MempoolObject {
     int32_t channels_per_voice;
     int32_t max_patches_per_input;
     int32_t patches_per_output;
+    // The user data of its release callback
+    Ptr<void> user_data;
+    // Its release waits for an update to end, and its voices can't be played
+    bool is_releasing = false;
 
     std::vector<Ptr<Voice>> voices;
     std::vector<std::unique_ptr<Module>> modules;
@@ -349,9 +362,13 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, 
     const VoiceProduct &data_to_deliver);
 
 bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parameters, Ptr<void> memspace, const uint32_t memspace_size);
-void release_system(State &ngs, const MemState &mem, System *system);
+// Releases the system and its racks. lock holds the scheduler's mutex, and no update may be running.
+void release_system(State &ngs, const MemState &mem, System *system, std::unique_lock<std::recursive_mutex> lock);
 bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description);
-void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack);
+// Releases a rack with the scheduler's mutex held. No update may be running.
+void release_rack(const MemState &mem, System *system, Rack *rack);
+// Removes a patch of any system, or returns false if no voice has it
+bool remove_patch(State &ngs, const MemState &mem, Ptr<Patch> patch);
 
 void voice_definition_init(State &ngs, MemState &mem);
 Ptr<VoiceDefinition> get_voice_definition(State &ngs, MemState &mem, ngs::BussType type);
