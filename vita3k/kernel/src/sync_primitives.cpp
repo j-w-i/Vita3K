@@ -57,16 +57,26 @@ void Waitable::wake_waiter(ThreadState &thread, SceInt32 result) {
     end_wait(thread, result);
 }
 
+// Writes the time left to the app's word, unless the app freed it or may not write it
+static void write_time_left(const MemState &mem, Ptr<SceUInt32> word, Deadline deadline) {
+    const SceUInt32 left = time_left_until(deadline);
+    static_cast<void>(copy_to_guest(mem, word.address(), &left, sizeof(left)));
+}
+
 void Waitable::end_wait(ThreadState &thread, SceInt32 result) {
     Waitable *const queue = std::exchange(thread.wait_state.object, nullptr);
     if (queue)
         queue->waiters.remove(thread.wait_node);
     // The result and the time left are stored before the class's hook runs
     thread.wait_state.result = result;
+    const Ptr<SceUInt32> word = std::exchange(thread.wait_state.request.timeout, {});
     if (std::exchange(thread.wait_state.timeout_armed, false)) {
         const Deadline deadline = thread.kernel.timers.disarm(thread);
         if (thread.wait_state.time_left)
             *std::exchange(thread.wait_state.time_left, nullptr) = time_left_until(deadline);
+        // A stopped thread's call never returns
+        if (word && result != SCE_KERNEL_ERROR_THREAD_STOPPED)
+            write_time_left(thread.mem, word, deadline);
     }
     if (queue)
         queue->wait_ended(thread, result);
@@ -86,6 +96,8 @@ SceInt32 Waitable::queue(ThreadState &thread, SceUInt32 type, const WaitRequest 
     // A deadline already gone doesn't queue and leaves no time
     if (std::chrono::steady_clock::now() >= deadline) {
         writeback_timeout(timeout, deadline);
+        if (request.timeout)
+            write_time_left(thread.mem, request.timeout, deadline);
         return SCE_KERNEL_ERROR_WAIT_TIMEOUT;
     }
     // A callback already pending leaves the timeout as it was
@@ -2566,25 +2578,14 @@ bool MsgPipe::goes_first(const WaitRequest &request, int priority) {
     return by_priority(attr, request) && head->wait_node.priority > priority && !head_partial;
 }
 
-// The timeout word at address, which the app can read, for the end of the wait to put the time left in.
-// The time left goes to unwritten, which has the same timeout, when the app may not write there. Null
-// when there is no timeout.
-static SceUInt32 *timeout_word(const MemState &mem, Ptr<SceUInt32> address, SceUInt32 &unwritten) {
-    if (!address)
-        return nullptr;
-    if (is_writable_addr_len(mem, address.address(), sizeof(SceUInt32)))
-        return address.get(mem);
-    copy_from_guest(mem, &unwritten, address.address(), sizeof(unwritten));
-    return &unwritten;
-}
-
 SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
     // A timeout that can't be read, a refused piece and a receive of nothing end the call like a wait,
     // so a call with callbacks runs them. A refusal counts the bytes before it as moved.
-    if (timeout && !is_valid_addr_len(thread.mem, timeout.address(), sizeof(SceUInt32)))
+    SceUInt32 given = 0;
+    if (timeout && !copy_from_guest(thread.mem, &given, timeout.address(), sizeof(given)))
         return finish_wait(guard, thread, callbacks, transfer_result(guard, SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, 0, false));
     SceSize counted;
     if (const SceInt32 refused = check_pieces(thread.mem, pieces, counted))
@@ -2593,11 +2594,9 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, const MsgPip
     if (receiver.total == 0)
         return finish_wait(guard, thread, callbacks, transfer_result(guard, receiver.report() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, receiver, false));
 
-    const WaitRequest request{ .receiver = &receiver };
+    const WaitRequest request{ .receiver = &receiver, .timeout = timeout };
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MSG_PIPE, callbacks);
-    SceUInt32 unwritten = 0;
-    SceUInt32 *const time_left = timeout_word(thread.mem, timeout, unwritten);
-    const Deadline deadline = deadline_from(time_left);
+    const Deadline deadline = deadline_from(timeout ? &given : nullptr);
     while (true) {
         if (const SceInt32 r = run_wait_callbacks(guard, thread, callbacks))
             return transfer_result(guard, r, receiver, false);
@@ -2615,7 +2614,7 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, const MsgPip
         // A receive that took the last bytes and waits for more leaves no data to report
         if (held == 0)
             pattern &= ~SCE_KERNEL_EVENT_DATA_EXIST;
-        const SceInt32 result = Waitable::wait(guard, thread, type, request, deadline, time_left);
+        const SceInt32 result = Waitable::wait(guard, thread, type, request, deadline, nullptr);
         if (result != SCE_KERNEL_ERROR_NOTIFY_CALLBACK)
             return finish_wait(guard, thread, callbacks, transfer_result(guard, result, receiver, false));
     }
@@ -2627,7 +2626,8 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePi
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
     // A timeout that can't be read, a refused piece and a send of nothing end the call like a wait,
     // so a call with callbacks runs them. A refusal counts the bytes before it as moved.
-    if (timeout && !is_valid_addr_len(thread.mem, timeout.address(), sizeof(SceUInt32)))
+    SceUInt32 given = 0;
+    if (timeout && !copy_from_guest(thread.mem, &given, timeout.address(), sizeof(given)))
         return finish_wait(guard, thread, callbacks, transfer_result(guard, SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, 0, true));
     SceSize counted;
     if (const SceInt32 refused = check_pieces(thread.mem, pieces, counted))
@@ -2636,11 +2636,9 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePi
     if (sender.total == 0)
         return finish_wait(guard, thread, callbacks, transfer_result(guard, sender.report() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, sender, true));
 
-    const WaitRequest request{ .sender = &sender };
+    const WaitRequest request{ .sender = &sender, .timeout = timeout };
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MSG_PIPE, callbacks);
-    SceUInt32 unwritten = 0;
-    SceUInt32 *const time_left = timeout_word(thread.mem, timeout, unwritten);
-    const Deadline deadline = deadline_from(time_left);
+    const Deadline deadline = deadline_from(timeout ? &given : nullptr);
     while (true) {
         if (const SceInt32 r = run_wait_callbacks(guard, thread, callbacks))
             return transfer_result(guard, r, sender, true);
@@ -2655,7 +2653,7 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePi
         // The callbacks notified meanwhile run also after a send that moved its bytes
         if (first && sender.done())
             return finish_wait(guard, thread, callbacks, transfer_result(guard, SCE_KERNEL_OK, sender, true));
-        const SceInt32 result = Waitable::wait(guard, thread, type, request, deadline, time_left);
+        const SceInt32 result = Waitable::wait(guard, thread, type, request, deadline, nullptr);
         if (result != SCE_KERNEL_ERROR_NOTIFY_CALLBACK)
             return finish_wait(guard, thread, callbacks, transfer_result(guard, result, sender, true));
     }

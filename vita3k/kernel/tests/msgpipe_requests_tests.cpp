@@ -48,8 +48,24 @@ struct MsgPipeRequestsTest : testing::Test {
         *list.get(mem) = { buffer.cast<void>(), 4 };
     }
 
-    SceInt32 submit(MsgPipeRequests::Kind kind, const MsgPipeRef &pipe) {
-        return kernel->msg_pipe_requests.submit(*caller, kind, pipe, SCE_KERNEL_MSG_PIPE_MODE_FULL | SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT, list, 1, Ptr<SceUInt32>());
+    SceInt32 submit(MsgPipeRequests::Kind kind, const MsgPipeRef &pipe, Ptr<SceUInt32> timeout = {}) {
+        return kernel->msg_pipe_requests.submit(*caller, kind, pipe, SCE_KERNEL_MSG_PIPE_MODE_FULL | SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT, list, 1, timeout);
+    }
+
+    // Leaves a receive waiting on the empty pipe with a timeout word that has pages of its own
+    Ptr<SceUInt32> wait_with_timeout(const MsgPipeRef &pipe, SceUInt32 timeout) {
+        const Ptr<SceUInt32> word(alloc(mem, GUEST_PAGE_SIZE, "timeout"));
+        *word.get(mem) = timeout;
+        EXPECT_EQ(submit(MsgPipeRequests::Kind::receive, pipe, word), 0);
+        EXPECT_TRUE(wait_until([&] { return info(pipe).numReceiveWaitThreads == 1; }));
+        return word;
+    }
+
+    // Whether the event of the pipe has bit, which a receive sets as it ends
+    static bool received(const MsgPipeRef &pipe, SceUInt32 bit = SCE_KERNEL_EVENT_OUT) {
+        SceUInt32 pattern = 0;
+        SceUInt64 user_data = 0;
+        return pipe->poll(bit, &pattern, &user_data) == SCE_KERNEL_OK;
     }
 
     static SceKernelMppInfo info(const MsgPipeRef &pipe) {
@@ -121,4 +137,44 @@ TEST_F(MsgPipeRequestsTest, Limit) {
     while (submit(MsgPipeRequests::Kind::receive, other) == 0)
         accepted++;
     EXPECT_EQ(accepted, 254);
+}
+
+TEST_F(MsgPipeRequestsTest, TimeLeftIsWrittenBeforeTheEvent) {
+    const MsgPipeRef pipe = MsgPipeRef::make(0, "pipe", GUEST_PAGE_SIZE, 0);
+    constexpr SceUInt32 timeout = 60'000'000;
+    const Ptr<SceUInt32> word = wait_with_timeout(pipe, timeout);
+    EXPECT_EQ(*word.get(mem), timeout);
+    EXPECT_EQ(pipe->try_send(*caller, SCE_KERNEL_MSG_PIPE_MODE_FULL, MsgPipePieces(list, 1), Ptr<SceSize>()), 0);
+    // The send that ends the wait writes it, also before the worker runs
+    EXPECT_LT(*word.get(mem), timeout);
+    EXPECT_GT(*word.get(mem), 0u);
+    EXPECT_TRUE(wait_until([&] { return received(pipe); }));
+
+    const MsgPipeRef other = MsgPipeRef::make(0, "other", GUEST_PAGE_SIZE, 0);
+    const Ptr<SceUInt32> expired = wait_with_timeout(other, 1'000'000);
+    EXPECT_TRUE(wait_until([&] { return received(other, SCE_KERNEL_EVENT_ERROR); }));
+    EXPECT_EQ(*expired.get(mem), 0u);
+}
+
+// The caller doesn't wait, so its timeout word may be freed before the request ends
+TEST_F(MsgPipeRequestsTest, TimeoutWordFreedBeforeTheStop) {
+    const MsgPipeRef pipe = MsgPipeRef::make(0, "pipe", GUEST_PAGE_SIZE, 0);
+    deallocate(mem, wait_with_timeout(pipe, 60'000'000).address());
+    kernel->msg_pipe_requests.stop();
+    EXPECT_EQ(info(pipe).numReceiveWaitThreads, 0);
+}
+
+TEST_F(MsgPipeRequestsTest, TimeoutWordFreedBeforeTheTimeout) {
+    const MsgPipeRef pipe = MsgPipeRef::make(0, "pipe", GUEST_PAGE_SIZE, 0);
+    deallocate(mem, wait_with_timeout(pipe, 1'000'000).address());
+    EXPECT_TRUE(wait_until([&] { return received(pipe, SCE_KERNEL_EVENT_ERROR); }));
+    EXPECT_EQ(info(pipe).numReceiveWaitThreads, 0);
+}
+
+TEST_F(MsgPipeRequestsTest, TimeoutWordFreedBeforeTheSend) {
+    const MsgPipeRef pipe = MsgPipeRef::make(0, "pipe", GUEST_PAGE_SIZE, 0);
+    deallocate(mem, wait_with_timeout(pipe, 60'000'000).address());
+    EXPECT_EQ(pipe->try_send(*caller, SCE_KERNEL_MSG_PIPE_MODE_FULL, MsgPipePieces(list, 1), Ptr<SceSize>()), 0);
+    EXPECT_TRUE(wait_until([&] { return received(pipe); }));
+    EXPECT_EQ(info(pipe).numReceiveWaitThreads, 0);
 }

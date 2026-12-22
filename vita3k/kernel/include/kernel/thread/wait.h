@@ -18,6 +18,7 @@
 #pragma once
 
 #include <kernel/types.h>
+#include <mem/ptr.h>
 #include <util/intrusive_list.h>
 
 #include <chrono>
@@ -80,6 +81,9 @@ struct WaitRequest {
     MsgPipeSender *sender = nullptr;
     // The message pipe transfer of a receive, or null
     MsgPipeReceiver *receiver = nullptr;
+    // The app's word that also gets the time left, or null. It is only reached while it is mapped, for
+    // a call whose word may be freed before the wait ends.
+    Ptr<SceUInt32> timeout;
     // The multiple event wait the thread is in, or null
     MultipleEventWait *multiple = nullptr;
 };

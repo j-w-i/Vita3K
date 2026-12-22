@@ -751,8 +751,8 @@ public:
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null. The app's timeout word,
-    // which may be null, is read and written in place during the wait. A DONT_WAIT call goes through
-    // MsgPipeRequests, whose workers make these calls.
+    // which may be null, is read at the start and gets the time left as each wait ends, if it is still
+    // mapped then. A DONT_WAIT call goes through MsgPipeRequests, whose workers make these calls.
     SceInt32 receive(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
     SceInt32 send(ThreadState &thread, SceUInt32 wait_mode, const MsgPipePieces &pieces, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
     // Both move what they can at once, without waiting
