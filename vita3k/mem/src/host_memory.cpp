@@ -23,6 +23,7 @@
 #include <cassert>
 #include <cerrno>
 #include <cstring>
+#include <string>
 #include <system_error>
 
 #ifdef _WIN32

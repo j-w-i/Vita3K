@@ -947,10 +947,13 @@ static void drop_view(MemState &state, Address base) {
         refresh_host_access(state, share->views.front(), share->size, true);
 }
 
-// Allocates size bytes of the user address space at a multiple of alignment, where 0 is any page,
+// Allocates size bytes, for Vita3K itself, at a multiple of alignment, where 0 is any page,
 // and maps them to the guest
 Address alloc(MemState &state, uint32_t size, std::string_view name, uint32_t alignment) {
-    const Address addr = allocate(state, user_main_memory_start, 0 - user_main_memory_start, size, alignment, name);
+    Address addr = allocate(state, emulator_memory_start, emulator_memory_end - emulator_memory_start, size, alignment, name);
+    // More than that is anywhere the app doesn't have a block yet
+    if (!addr)
+        addr = allocate(state, user_main_memory_start, emulator_memory_end - user_main_memory_start, size, alignment, name);
     if (addr)
         map_to_guest(state, addr, size, MemPerm::ReadWrite);
     return addr;

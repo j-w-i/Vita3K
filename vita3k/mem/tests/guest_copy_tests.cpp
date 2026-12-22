@@ -247,8 +247,9 @@ TEST_F(GuestCopyTest, next_allocation_walks_the_allocations_in_address_order) {
     MemAllocation none;
     EXPECT_FALSE(next_allocation(no_memory, 0, none));
 
-    const Address first = allocate_at(mem, 0x90000000, 2 * GUEST_PAGE_SIZE, "first");
-    const Address second = allocate_at(mem, 0x90004000, GUEST_PAGE_SIZE, "second");
+    // Past the ones of the fixture
+    const Address first = allocate_at(mem, 0xFF000000, 2 * GUEST_PAGE_SIZE, "first");
+    const Address second = allocate_at(mem, 0xFF004000, GUEST_PAGE_SIZE, "second");
     ASSERT_NE(first, 0u);
     ASSERT_NE(second, 0u);
 

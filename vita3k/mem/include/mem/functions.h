@@ -33,6 +33,11 @@ struct MemAllocation {
 };
 
 constexpr Address user_main_memory_start = 0x80000000U;
+// Where Vita3K has its own allocations in the guest memory, past the partitions that hold an app's blocks,
+// so they don't take the place of one
+constexpr Address emulator_memory_start = 0xF0000000U;
+// The last page stays free, so an allocation never ends where an address wraps
+constexpr Address emulator_memory_end = 0xFFFFF000U;
 // The size of a guest page
 constexpr uint32_t GUEST_PAGE_SIZE = KiB(4);
 
