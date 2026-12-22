@@ -19,6 +19,7 @@
 
 #include <mem/ptr.h>
 
+#include <mutex>
 #include <vector>
 
 struct MemState;
@@ -29,6 +30,8 @@ struct System;
 
 struct State {
     Ptr<VoiceDefinition> definitions;
+    // Guards systems, see VoiceScheduler for the lock order
+    std::mutex mutex;
     std::vector<System *> systems;
 };
 

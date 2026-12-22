@@ -212,8 +212,6 @@ struct PCMDecoderState : public DecoderState {
 private:
     std::vector<std::uint8_t> final_result;
     float dest_frequency;
-    SwrContext *swr_mono_to_stereo = nullptr;
-    SwrContext *swr_stereo = nullptr;
 
 public:
     // there are at most 2 channels
@@ -235,7 +233,6 @@ public:
     bool receive(uint8_t *data, DecoderSize *size) override;
 
     explicit PCMDecoderState(const float dest_frequency);
-    ~PCMDecoderState() override;
 };
 
 struct AacDecoderState : public DecoderState {
@@ -292,6 +289,12 @@ struct PlayerState {
 
     ~PlayerState();
 };
+
+// Converts interleaved 16-bit samples to interleaved stereo float samples from -1 to 1. A mono source
+// goes to both channels at its full level, and channels after the second are left out.
+void convert_s16_to_stereo_float(const uint8_t *source, uint32_t channels, uint32_t frames, uint8_t *dest);
+// Interleaves samples of sample_size bytes that each channel has in a plane of its own
+void interleave_planes(const uint8_t *const *planes, uint32_t channels, uint32_t frames, uint32_t sample_size, uint8_t *dest);
 
 void convert_rgb_to_yuv(const uint8_t *rgba, uint8_t *yuv, uint32_t width, uint32_t height, const DecoderColorSpace color_space, bool is_bgra, int32_t in_pitch);
 void convert_yuv_to_rgb(const uint8_t *yuv, uint8_t *rgba, uint32_t frame_width, const DecoderColorSpace color_space, bool is_bgra, MJpegPitch pitch[4]);

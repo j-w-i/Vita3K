@@ -247,6 +247,18 @@ EXPORT(int, sceAudiodecCreateDecoderResident) {
     return UNIMPLEMENTED();
 }
 
+// Gives the decoder of the handle, or null and the error of a handle that has none
+static DecoderPtr find_decoder(AudiodecState &state, const SceUID handle, int &error) {
+    if (!handle) {
+        error = SCE_AUDIODEC_ERROR_INVALID_HANDLE;
+        return nullptr;
+    }
+    DecoderPtr decoder = lock_and_find(handle, state.decoders, state.mutex);
+    if (!decoder)
+        error = SCE_AUDIODEC_ERROR_NOT_HANDLE_IN_USE;
+    return decoder;
+}
+
 static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, SceAudiodecCtrl *ctrl, SceUInt32 nb_frames) {
     if (!ctrl)
         return SCE_AUDIODEC_ERROR_INVALID_PTR;
@@ -255,7 +267,10 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
         return SCE_AUDIODEC_ERROR_INVALID_SIZE;
 
     const auto state = emuenv.kernel.obj_store.get<AudiodecState>();
-    const DecoderPtr &decoder = lock_and_find(ctrl->handle, state->decoders, state->mutex);
+    int error;
+    const DecoderPtr decoder = find_decoder(*state, ctrl->handle, error);
+    if (!decoder)
+        return RET_ERROR(error);
 
     uint8_t *es_data = ctrl->es_data.get(emuenv.mem);
     uint8_t *pcm_data = ctrl->pcm_data.get(emuenv.mem);
@@ -405,11 +420,16 @@ EXPORT(int, sceAudiodecPartlyDecode, SceAudiodecCtrl *ctrl, SceUInt32 samples_of
 
     // this function is only called by libatrac
     const auto state = emuenv.kernel.obj_store.get<AudiodecState>();
-    if (!state->codecs[SCE_AUDIODEC_TYPE_AT9].contains(ctrl->handle)) {
-        STUBBED("Call to sceAudiodecPartlyDecode with a codec other than Atrac9, report it to the devs");
+    int error;
+    const DecoderPtr decoder = find_decoder(*state, ctrl->handle, error);
+    if (!decoder)
+        return RET_ERROR(error);
+    {
+        const std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->codecs[SCE_AUDIODEC_TYPE_AT9].contains(ctrl->handle)) {
+            STUBBED("Call to sceAudiodecPartlyDecode with a codec other than Atrac9, report it to the devs");
+        }
     }
-
-    const std::shared_ptr<DecoderState> &decoder = lock_and_find(ctrl->handle, state->decoders, state->mutex);
 
     uint8_t *es_data = ctrl->es_data.get(emuenv.mem);
     uint8_t *pcm_data = ctrl->pcm_data.get(emuenv.mem);

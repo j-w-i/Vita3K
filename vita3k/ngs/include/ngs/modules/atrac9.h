@@ -73,7 +73,7 @@ struct Atrac9LogicalState : public ModuleLogicalState {
     StereoRateResamplerLogicalState rate_resampler;
     std::vector<uint8_t> superframe_staging;
     // INTERNAL
-    int8_t current_loop_count = 0;
+    int32_t current_loop_count = 0;
     // tracks which config the saved decoder history belongs to
     uint32_t decoder_config = 0;
     // preserve the decoder's MDCT history so the runtime decoder can be rebuilt
@@ -89,11 +89,17 @@ struct Atrac9RuntimeState : public ModuleRuntimeState {
 
 class Atrac9Module : public Module {
 private:
-    static SwrContext *swr_mono_to_stereo;
-    static SwrContext *swr_stereo;
+    enum class DecodeResult {
+        Decoded, // A part of the buffer was used for audio
+        Skipped, // A part of the buffer without audio was passed
+        BufferEnd, // The voice goes on at the start of a buffer
+        Waiting, // The playback rate is 0, so the voice stays where it is
+        Finished, // There is no more data
+        Interrupted, // A callback stopped the voice or keyed it off
+    };
 
-    // return false if data could not be decoded (error or no more data available)
-    bool decode_more_data(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, const SceNgsAT9Params *params, SceNgsAT9States *state, Atrac9LogicalState *logical, Atrac9RuntimeState *runtime, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock);
+    // Decodes a superframe or goes on to the next buffer
+    DecodeResult decode_more_data(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, const SceNgsAT9Params *params, SceNgsAT9States *state, Atrac9LogicalState *logical, Atrac9RuntimeState *runtime, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock);
 
 public:
     bool process(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock) override;
@@ -104,7 +110,6 @@ public:
     void on_state_change(const MemState &mem, ModuleData &v, const VoiceState previous) override;
     void on_param_change(const MemState &mem, ModuleData &data) override;
     void cleanup_voice_state(ModuleData &data) override;
-    static void free_swr_contexts();
 
     static constexpr uint32_t get_max_parameter_size() {
         return sizeof(SceNgsAT9Params);

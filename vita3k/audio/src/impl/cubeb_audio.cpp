@@ -147,16 +147,11 @@ AudioOutPortPtr CubebAudioAdapter::open_port(int nb_channels, int freq, int nb_s
 void CubebAudioAdapter::audio_output(AudioOutPort &out_port, const void *buffer) {
     CubebAudioOutPort &port = static_cast<CubebAudioOutPort &>(out_port);
 
+    // Another output on the port also wakes this one, so wait until a buffer is really free
     std::unique_lock<std::mutex> lock(port.mutex);
-
+    port.cond_var.wait(lock, [&] { return out_port.stopping || port.nb_buffers_ready < port.audio_buffers.size(); });
     if (out_port.stopping)
         return;
-
-    if (port.nb_buffers_ready == port.audio_buffers.size()) {
-        port.cond_var.wait(lock);
-        if (out_port.stopping)
-            return;
-    }
 
     assert(port.nb_buffers_ready < port.audio_buffers.size());
     if (buffer) {
