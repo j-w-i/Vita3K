@@ -94,6 +94,13 @@ typedef enum SceIoAccessMode {
 // The longest path a call copies from the guest
 #define IO_PATH_COPY_MAX 0x400
 
+// How many files, directories and terminals the app can hold open, without the stdin, stdout and stderr it starts with
+#define IO_DESCRIPTORS_MAX 64
+
+// The io priorities a game can set, the lowest number is served first
+#define IO_PRIORITY_MAX 4
+#define IO_PRIORITY_DEFAULT 2
+
 // The size of a directory, one cluster
 #define IO_DIRECTORY_SIZE 0x8000
 
@@ -168,6 +175,16 @@ struct SceIoDevInfo {
     char end;
 };
 static_assert(sizeof(SceIoDevInfo) == 0x28);
+
+// The parameter block of an async request, filled in when the request ends
+struct SceIoAsyncParam {
+    SceInt64 result;
+    // Kept for the caller
+    SceUInt32 user;
+    SceUInt32 reserved[2];
+    SceUInt32 end;
+};
+static_assert(sizeof(SceIoAsyncParam) == 0x18);
 
 enum SceFiosOverlayType : uint8_t {
     SCE_FIOS_OVERLAY_TYPE_OPAQUE,

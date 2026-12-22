@@ -1,6 +1,7 @@
 add_library(
 	io
 	STATIC
+	include/io/async.h
 	include/io/device.h
 	include/io/filesystem.h
 	include/io/functions.h
@@ -11,6 +12,7 @@ add_library(
 	include/io/util.h
 	include/io/vfs.h
 	include/io/VitaIoDevice.h
+	src/async.cpp
 	src/device.cpp
 	src/filesystem.cpp
 	src/host_names.cpp
@@ -24,6 +26,7 @@ target_link_libraries(io PUBLIC dirent mem rtc util)
 if(NOT ANDROID)
 	add_executable(
 		io-tests
+		tests/async_tests.cpp
 		tests/path_tests.cpp
 	)
 

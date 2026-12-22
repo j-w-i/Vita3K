@@ -98,6 +98,21 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
 int close_dir(IOState &io, SceUID fd, const char *export_name);
 int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const char *export_name, const bool recursive = false);
 
+// Tells if the app holds as many descriptors as it can
+bool is_descriptor_limit_reached(const IOState &io);
+// Counts a descriptor as the app's and gives it the default priority of the thread that opened it
+void give_descriptor_to_app(IOState &io, SceUID fd, SceUID thread_id);
+// The priorities of the async requests: the one of a descriptor, and the ones new descriptors get
+int get_priority(IOState &io, SceUID fd, const char *export_name);
+int set_priority(IOState &io, SceUID fd, int priority, const char *export_name);
+int get_process_priority(const IOState &io);
+int set_process_priority(IOState &io, int priority, const char *export_name);
+int get_thread_priority(const IOState &io, SceUID thread_id);
+int set_thread_priority(IOState &io, SceUID thread_id, int priority, const char *export_name);
+
+// Checks the form and the device of a guest path without looking the entry up, gives 0 or the error
+int check_path_form(const char *path, const char *export_name);
+
 // SceFios functions
 SceUID create_overlay(IOState &io, SceFiosProcessOverlay *fios_overlay);
 std::string resolve_path(IOState &io, const char *input, const SceUInt32 min_order = 0, const SceUInt32 max_order = 0x7F);

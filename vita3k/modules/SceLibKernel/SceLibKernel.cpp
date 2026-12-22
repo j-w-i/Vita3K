@@ -20,6 +20,7 @@
 #include <v3kprintf.h>
 
 #include <../SceIofilemgr/SceIofilemgr.h>
+#include <../SceIofilemgr/io_calls.h>
 #include <../SceKernelModulemgr/SceModulemgr.h>
 #include <../SceKernelThreadMgr/SceThreadmgr.h>
 
@@ -609,9 +610,9 @@ EXPORT(int, sceIoChstat, Ptr<const char> path, Ptr<const SceIoStat> stat, const 
     return CALL_EXPORT(_sceIoChstat, path, stat, bits, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
-EXPORT(int, sceIoChstatAsync) {
-    TRACY_FUNC(sceIoChstatAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoChstatAsync, Ptr<const char> path, Ptr<const SceIoStat> stat, const int bits, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoChstatAsync, path, stat, bits, param);
+    return chstat_async(emuenv, thread_id, path, stat, bits, param, export_name);
 }
 
 EXPORT(int, sceIoChstatByFd, const SceUID fd, Ptr<const SceIoStat> stat, const int bits) {
@@ -634,9 +635,13 @@ EXPORT(int, sceIoDevctl, Ptr<const char> dev, SceInt cmd, Ptr<const void> indata
     return devctl_guest(emuenv.io, emuenv.mem, emuenv.vita_fs_path, dev.address(), cmd, indata.address(), inlen, outdata.address(), outlen, export_name);
 }
 
-EXPORT(int, sceIoDevctlAsync) {
-    TRACY_FUNC(sceIoDevctlAsync);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoDevctlAsync, Ptr<const char> dev, SceInt cmd, Ptr<const void> indata, SceSize inlen, Ptr<void> outdata, SceSize outlen) {
+    TRACY_FUNC(sceIoDevctlAsync, dev, cmd, indata, inlen, outdata, outlen);
+    std::string name;
+    if (const int error = read_guest_path(emuenv, thread_id, dev, false, name); error < 0)
+        return RET_ERROR(error);
+    // No device of a Vita takes an async devctl
+    return RET_ERROR(SCE_KERNEL_ERROR_UNSUP);
 }
 
 EXPORT(int, sceIoDopen, Ptr<const char> dir) {
@@ -656,9 +661,9 @@ EXPORT(int, sceIoGetstat, Ptr<const char> file, Ptr<SceIoStat> stat) {
     return CALL_EXPORT(_sceIoGetstat, file, stat, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
-EXPORT(int, sceIoGetstatAsync) {
-    TRACY_FUNC(sceIoGetstatAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoGetstatAsync, Ptr<const char> file, Ptr<SceIoStat> stat, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoGetstatAsync, file, stat, param);
+    return getstat_async(emuenv, thread_id, file, stat, param, export_name);
 }
 
 EXPORT(int, sceIoGetstatByFd, const SceUID fd, Ptr<SceIoStat> stat) {
@@ -671,9 +676,12 @@ EXPORT(int, sceIoIoctl, SceUID fd, int cmd, Ptr<const void> argp, SceSize arglen
     return ioctl_guest(emuenv.io, emuenv.mem, fd, cmd, argp.address(), arglen, bufp.address(), buflen, export_name);
 }
 
-EXPORT(int, sceIoIoctlAsync) {
-    TRACY_FUNC(sceIoIoctlAsync);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoIoctlAsync, SceUID fd, int cmd, Ptr<const void> argp, SceSize arglen, Ptr<void> bufp, SceSize buflen) {
+    TRACY_FUNC(sceIoIoctlAsync, fd, cmd, argp, arglen, bufp, buflen);
+    if (const int priority = get_priority(emuenv.io, fd, export_name); priority < 0)
+        return priority;
+    // No file system of a Vita takes an async ioctl
+    return RET_ERROR(SCE_KERNEL_ERROR_UNSUP);
 }
 
 EXPORT(SceOff, sceIoLseek, const SceUID fd, const SceOff offset, const SceIoSeekMode whence) {
@@ -681,9 +689,9 @@ EXPORT(SceOff, sceIoLseek, const SceUID fd, const SceOff offset, const SceIoSeek
     return seek_file(fd, offset, whence, emuenv.io, export_name);
 }
 
-EXPORT(int, sceIoLseekAsync) {
-    TRACY_FUNC(sceIoLseekAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoLseekAsync, const SceUID fd, const SceOff offset, const SceIoSeekMode whence, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoLseekAsync, fd, offset, whence, param);
+    return lseek_async(emuenv, thread_id, fd, offset, whence, param, export_name);
 }
 
 EXPORT(int, sceIoMkdir, Ptr<const char> dir, const SceMode mode) {
@@ -692,9 +700,9 @@ EXPORT(int, sceIoMkdir, Ptr<const char> dir, const SceMode mode) {
     return CALL_EXPORT(_sceIoMkdir, dir, mode, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
-EXPORT(int, sceIoMkdirAsync) {
-    TRACY_FUNC(sceIoMkdirAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoMkdirAsync, Ptr<const char> dir, const SceMode mode, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoMkdirAsync, dir, mode, param);
+    return mkdir_async(emuenv, thread_id, dir, mode, param, export_name);
 }
 
 EXPORT(SceUID, sceIoOpen, Ptr<const char> file, const int flags, const SceMode mode) {
@@ -709,9 +717,9 @@ EXPORT(SceUID, sceIoOpen, Ptr<const char> file, const int flags, const SceMode m
     return CALL_EXPORT(_sceIoOpen, file, flags, mode, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
-EXPORT(int, sceIoOpenAsync) {
-    TRACY_FUNC(sceIoOpenAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoOpenAsync, Ptr<const char> file, const int flags, const SceMode mode, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoOpenAsync, file, flags, mode, param);
+    return open_async(emuenv, thread_id, file, flags, mode, param, export_name);
 }
 
 EXPORT(SceSSize, sceIoPread, SceUID fd, Ptr<void> buf, SceSize nbyte, SceOff offset) {
@@ -719,9 +727,9 @@ EXPORT(SceSSize, sceIoPread, SceUID fd, Ptr<void> buf, SceSize nbyte, SceOff off
     return pread_guest_buffer(emuenv.io, emuenv.mem, fd, buf.address(), nbyte, offset, export_name);
 }
 
-EXPORT(int, sceIoPreadAsync) {
-    TRACY_FUNC(sceIoPreadAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoPreadAsync, SceUID fd, Ptr<void> buf, SceSize nbyte, SceOff offset, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoPreadAsync, fd, buf, nbyte, offset, param);
+    return pread_async(emuenv, thread_id, fd, buf.address(), nbyte, offset, param, export_name);
 }
 
 EXPORT(SceSSize, sceIoPwrite, SceUID fd, Ptr<const void> buf, SceSize nbyte, SceOff offset) {
@@ -729,9 +737,9 @@ EXPORT(SceSSize, sceIoPwrite, SceUID fd, Ptr<const void> buf, SceSize nbyte, Sce
     return pwrite_guest_buffer(emuenv.io, emuenv.mem, fd, buf.address(), nbyte, offset, export_name);
 }
 
-EXPORT(int, sceIoPwriteAsync) {
-    TRACY_FUNC(sceIoPwriteAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoPwriteAsync, SceUID fd, Ptr<const void> buf, SceSize nbyte, SceOff offset, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoPwriteAsync, fd, buf, nbyte, offset, param);
+    return pwrite_async(emuenv, thread_id, fd, buf.address(), nbyte, offset, param, export_name);
 }
 
 EXPORT(int, sceIoRead2) {
@@ -745,9 +753,9 @@ EXPORT(int, sceIoRemove, Ptr<const char> path) {
     return CALL_EXPORT(_sceIoRemove, path, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
-EXPORT(int, sceIoRemoveAsync) {
-    TRACY_FUNC(sceIoRemoveAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoRemoveAsync, Ptr<const char> path, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoRemoveAsync, path, param);
+    return remove_async(emuenv, thread_id, path, param, export_name);
 }
 
 EXPORT(int, sceIoRename, Ptr<const char> oldname, Ptr<const char> newname) {
@@ -756,9 +764,9 @@ EXPORT(int, sceIoRename, Ptr<const char> oldname, Ptr<const char> newname) {
     return CALL_EXPORT(_sceIoRename, oldname, newname, Ptr<const _sceIoRenameOpt>(block.address()));
 }
 
-EXPORT(int, sceIoRenameAsync) {
-    TRACY_FUNC(sceIoRenameAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoRenameAsync, Ptr<const char> oldname, Ptr<const char> newname, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoRenameAsync, oldname, newname, param);
+    return rename_async(emuenv, thread_id, oldname, newname, param, export_name);
 }
 
 EXPORT(int, sceIoRmdir, Ptr<const char> path) {
@@ -767,9 +775,9 @@ EXPORT(int, sceIoRmdir, Ptr<const char> path) {
     return CALL_EXPORT(_sceIoRmdir, path, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
-EXPORT(int, sceIoRmdirAsync) {
-    TRACY_FUNC(sceIoRmdirAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoRmdirAsync, Ptr<const char> path, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoRmdirAsync, path, param);
+    return rmdir_async(emuenv, thread_id, path, param, export_name);
 }
 
 EXPORT(int, sceIoSync, Ptr<const char> device, const SceUInt32 flag) {
@@ -778,9 +786,9 @@ EXPORT(int, sceIoSync, Ptr<const char> device, const SceUInt32 flag) {
     return CALL_EXPORT(_sceIoSync, device, flag, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
-EXPORT(int, sceIoSyncAsync) {
-    TRACY_FUNC(sceIoSyncAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoSyncAsync, Ptr<const char> device, const SceUInt32 flag, Ptr<SceIoAsyncParam> param) {
+    TRACY_FUNC(sceIoSyncAsync, device, flag, param);
+    return sync_async(emuenv, thread_id, device, param, export_name);
 }
 
 EXPORT(int, sceIoWrite2) {

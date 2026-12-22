@@ -54,6 +54,11 @@ protected:
     FileInfo file_info;
 
 public:
+    // The priority of the async requests on the descriptor, guarded by IOState::fd_mutex
+    int priority = IO_PRIORITY_DEFAULT;
+    // Set for a descriptor the app opened, which counts to its limit, guarded by IOState::fd_mutex
+    bool app_owned = false;
+
     VitaStats() {
         file_info.vita_loc.clear();
     }

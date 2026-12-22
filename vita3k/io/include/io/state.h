@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <io/async.h>
 #include <io/filesystem.h>
 #include <io/host_names.h>
 #include <io/types.h>
@@ -121,6 +122,9 @@ public:
 // An open terminal
 struct TtyFile {
     TtyType type;
+    int priority;
+    // Whether the app opened it, else it is its stdin, stdout or stderr
+    bool app_owned = false;
 };
 
 using TtyFiles = std::map<SceUID, TtyFile>;
@@ -158,6 +162,11 @@ struct IOState {
     std::array<SceUID, 3> stdio_fds{};
     DirEntries dir_entries;
 
+    // The io priorities new descriptors get, guarded by fd_mutex: the one of the process, and the ones
+    // of the threads that set their own
+    int process_priority = IO_PRIORITY_DEFAULT;
+    std::map<SceUID, int> thread_priorities;
+
     // The names of host entries whatever their letter case, used when the host tells the cases apart
     HostNames host_names;
     bool case_isens_find_enabled = false;
@@ -169,4 +178,7 @@ struct IOState {
 
     // Taken by every write and truncate, so an APPEND write goes to the end the other descriptors left
     mutable std::mutex write_mutex;
+
+    // Declared last, so its workers end before what they use goes
+    AsyncQueue async;
 };

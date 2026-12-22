@@ -486,6 +486,8 @@ void shutdown_app_runtime(EmuEnvState &state) {
     state.http.shutdown_connections();
 
     state.kernel.process_exit();
+    // The async requests write to guest memory and set events, and no guest thread adds one now
+    state.io.async.stop();
 
     state.motion.reset_runtime();
 

@@ -149,12 +149,15 @@ bool init(IOState &io, const fs::path &cache_path, const fs::path &log_path, con
 }
 
 void io_deinit(IOState &io) {
+    io.async.stop();
     {
         std::lock_guard lock(io.fd_mutex);
         io.std_files.clear();
         io.dir_entries.clear();
         io.tty_files.clear();
         io.next_fd = 1;
+        io.process_priority = IO_PRIORITY_DEFAULT;
+        io.thread_priorities.clear();
     }
 
     io.device_paths = {};
@@ -767,7 +770,7 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         {
             std::lock_guard lock(io.fd_mutex);
             fd = io.next_fd++;
-            io.tty_files.emplace(fd, TtyFile{ tty_type });
+            io.tty_files.emplace(fd, TtyFile{ tty_type, IO_PRIORITY_DEFAULT });
         }
 
         LOG_TRACE_IF(log_file_op, "{}: Opening terminal {}", export_name, path);
@@ -1355,6 +1358,19 @@ static int find_host_entry(IOState &io, const char *file, const fs::path &vita_f
     return 0;
 }
 
+int check_path_form(const char *path, const char *export_name) {
+    // A null path is refused by the lookup
+    if (!path)
+        return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
+    path = skip_dot_names(lookup_path_start(path));
+    std::string clean_path;
+    if (const int error = check_path_names(path, clean_path); error != 0)
+        return IO_ERROR(error);
+    if (device::get_device(clean_path) == VitaIoDevice::_INVALID && !is_terminal(clean_path.c_str()))
+        return IO_ERROR(unknown_device_error(clean_path.c_str()));
+    return 0;
+}
+
 int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &vita_fs_path, const char *export_name, const SceUID fd) {
     assert(statp != nullptr);
 
@@ -1539,6 +1555,89 @@ int change_stat_by_fd(IOState &io, const SceUID fd, const SceIoStat *stat, const
     }
     if (const int error = apply_stat_change(io, host_path, *stat, bits); error != 0)
         return IO_ERROR(error);
+    return 0;
+}
+
+bool is_descriptor_limit_reached(const IOState &io) {
+    const std::lock_guard lock(io.fd_mutex);
+    const auto app_owned = [](const auto &entry) { return entry.second->app_owned; };
+    const auto tty_count = std::ranges::count_if(io.tty_files, [](const auto &entry) { return entry.second.app_owned; });
+    const auto count = tty_count + std::ranges::count_if(io.std_files, app_owned) + std::ranges::count_if(io.dir_entries, app_owned);
+    return count >= IO_DESCRIPTORS_MAX;
+}
+
+// The priority of an open descriptor, or null. The fd mutex must be held.
+static int *find_priority(IOState &io, const SceUID fd) {
+    if (const auto file = io.std_files.find(fd); file != io.std_files.end())
+        return &file->second->priority;
+    if (const auto dir = io.dir_entries.find(fd); dir != io.dir_entries.end())
+        return &dir->second->priority;
+    if (const auto tty = io.tty_files.find(fd); tty != io.tty_files.end())
+        return &tty->second.priority;
+    return nullptr;
+}
+
+static int thread_default_priority(const IOState &io, const SceUID thread_id) {
+    const auto own = io.thread_priorities.find(thread_id);
+    return own == io.thread_priorities.end() ? io.process_priority : own->second;
+}
+
+static bool is_valid_priority(const int priority) {
+    return priority >= 0 && priority <= IO_PRIORITY_MAX;
+}
+
+void give_descriptor_to_app(IOState &io, const SceUID fd, const SceUID thread_id) {
+    const std::lock_guard lock(io.fd_mutex);
+    if (int *const priority = find_priority(io, fd))
+        *priority = thread_default_priority(io, thread_id);
+    if (const auto file = io.std_files.find(fd); file != io.std_files.end())
+        file->second->app_owned = true;
+    if (const auto dir = io.dir_entries.find(fd); dir != io.dir_entries.end())
+        dir->second->app_owned = true;
+    if (const auto tty = io.tty_files.find(fd); tty != io.tty_files.end())
+        tty->second.app_owned = true;
+}
+
+int get_priority(IOState &io, const SceUID fd, const char *export_name) {
+    const std::lock_guard lock(io.fd_mutex);
+    const int *const priority = find_priority(io, fd);
+    return priority ? *priority : IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+}
+
+int set_priority(IOState &io, const SceUID fd, const int priority, const char *export_name) {
+    const std::lock_guard lock(io.fd_mutex);
+    int *const current = find_priority(io, fd);
+    if (!current)
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    if (!is_valid_priority(priority))
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    *current = priority;
+    return 0;
+}
+
+int get_process_priority(const IOState &io) {
+    const std::lock_guard lock(io.fd_mutex);
+    return io.process_priority;
+}
+
+int set_process_priority(IOState &io, const int priority, const char *export_name) {
+    if (!is_valid_priority(priority))
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    const std::lock_guard lock(io.fd_mutex);
+    io.process_priority = priority;
+    return 0;
+}
+
+int get_thread_priority(const IOState &io, const SceUID thread_id) {
+    const std::lock_guard lock(io.fd_mutex);
+    return thread_default_priority(io, thread_id);
+}
+
+int set_thread_priority(IOState &io, const SceUID thread_id, const int priority, const char *export_name) {
+    if (!is_valid_priority(priority))
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    const std::lock_guard lock(io.fd_mutex);
+    io.thread_priorities[thread_id] = priority;
     return 0;
 }
 
