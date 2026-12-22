@@ -150,6 +150,24 @@ bool ModuleData::unlock_params(const MemState &mem) {
     return true;
 }
 
+uint32_t ModuleData::output_grain(PCMFrameQueue &queue) {
+    const uint32_t granularity = static_cast<uint32_t>(parent->rack->system->granularity);
+    const uint32_t frames = std::min(queue.available_frames(), granularity);
+
+    if (frames == granularity) {
+        parent->products[0].data = queue.read_bytes();
+    } else {
+        ensure_scratch_size(static_cast<size_t>(granularity) * sizeof(float) * 2);
+        std::ranges::fill(scratch_data, 0);
+        if (frames > 0)
+            std::memcpy(scratch_data.data(), queue.read_bytes(), static_cast<size_t>(frames) * sizeof(float) * 2);
+        parent->products[0].data = scratch_data.data();
+    }
+
+    queue.consume_frames(frames);
+    return frames;
+}
+
 bool ModuleData::invoke_callback(KernelState &kernel, const MemState &mem, const SceUID thread_id, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock,
     const uint32_t reason1, const uint32_t reason2, Address reason_ptr) {
     if (!callback)
@@ -380,8 +398,6 @@ void deinit(State &ngs, MemState &mem) {
         System *system = ngs.systems.back();
         release_system(ngs, mem, system, std::unique_lock(system->voice_scheduler.mutex));
     }
-
-    Atrac9Module::free_swr_contexts();
 
     ngs.definitions = Ptr<VoiceDefinition>(0);
 }

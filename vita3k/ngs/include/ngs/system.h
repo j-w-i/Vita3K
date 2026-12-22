@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -225,7 +226,22 @@ struct ModuleData {
             scratch_data.resize(size);
         }
     }
+
+    // Gives the next grain of the queue to the first output of the voice, with silence for what is
+    // missing. Returns how many frames came from the queue.
+    uint32_t output_grain(PCMFrameQueue &queue);
 };
+
+// Whether the index is the one of a buffer with data in it
+template <typename Params>
+bool has_data(const Params *params, const int32_t index) {
+    return index >= 0 && index < static_cast<int32_t>(std::size(params->buffer_params))
+        && params->buffer_params[index].buffer && params->buffer_params[index].bytes_count > 0;
+}
+
+// Buffers without a whole frame of audio in them can loop or follow each other for ever. A voice ends
+// when it comes to the end of more than this many in a row without any audio.
+constexpr int MAX_SILENT_BUFFER_ENDS = 4;
 
 class Module {
 public:

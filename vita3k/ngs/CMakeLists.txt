@@ -29,6 +29,7 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
 	add_executable(
 		ngs-tests
 		tests/codec_tests.cpp
+		tests/module_tests.cpp
 		tests/ngs_test.h
 		tests/scheduler_tests.cpp
 		tests/voice_tests.cpp

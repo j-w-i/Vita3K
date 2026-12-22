@@ -101,7 +101,6 @@ void PlayerModule::set_default_preset(const MemState &mem, ModuleData &data) {
 }
 
 bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock) {
-    SceNgsPlayerParams *params = data.get_parameters<SceNgsPlayerParams>(mem);
     SceNgsPlayerStates *state = data.get_state<SceNgsPlayerStates>();
     PlayerLogicalState *logical = data.get_logical_state<PlayerLogicalState>();
     PlayerRuntimeState *runtime = data.get_runtime_state<PlayerRuntimeState>();
@@ -109,11 +108,6 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
 
     const int32_t sample_rate = data.parent->rack->system->sample_rate;
     const int32_t granularity = data.parent->rack->system->granularity;
-
-    // fix right now because it might be set by default in SceNgsVoiceInit, which we do not support
-    if (params->channels == 0) {
-        params->channels = 2;
-    }
 
     // If decoder hasn't been initialized
     if (!runtime->decoder) {
@@ -123,16 +117,20 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
 
     logical->decoded_pcm.compact();
 
+    int silent_buffer_ends = 0;
     while (static_cast<int>(logical->decoded_pcm.available_frames()) < granularity) {
-        if ((state->current_buffer == -1)
-            || !params->buffer_params[state->current_buffer].buffer
-            || (params->buffer_params[state->current_buffer].bytes_count == 0)) {
-            if (state->current_buffer > -1) {
+        // A callback may have locked or unlocked the parameters, which moves them
+        SceNgsPlayerParams *params = data.get_parameters<SceNgsPlayerParams>(mem);
+        // fix right now because it might be set by default in SceNgsVoiceInit, which we do not support
+        if (params->channels == 0) {
+            params->channels = 2;
+        }
+        const uint32_t channels = params->channels == 1 ? 1 : 2;
+
+        if (!has_data(params, state->current_buffer)) {
+            if (state->current_buffer >= 0 && state->current_buffer < SCE_NGS_PLAYER_MAX_BUFFERS) {
                 const int next_buffer_index = params->buffer_params[state->current_buffer].next_buffer_index;
-                if (next_buffer_index > -1
-                    && next_buffer_index < SCE_NGS_PLAYER_MAX_BUFFERS
-                    && params->buffer_params[next_buffer_index].buffer
-                    && params->buffer_params[next_buffer_index].bytes_count > 0) {
+                if (has_data(params, next_buffer_index)) {
                     state->current_buffer = next_buffer_index;
                     state->current_byte_position_in_buffer = 0;
                     logical->current_loop_count = 0;
@@ -144,6 +142,11 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
             finished = true;
             break;
         } else if (state->current_byte_position_in_buffer >= params->buffer_params[state->current_buffer].bytes_count) {
+            if (++silent_buffer_ends > MAX_SILENT_BUFFER_ENDS) {
+                finished = true;
+                break;
+            }
+
             const int32_t prev_index = state->current_buffer;
             state->current_byte_position_in_buffer = 0;
             logical->current_loop_count++;
@@ -155,9 +158,7 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
                 state->current_buffer = params->buffer_params[state->current_buffer].next_buffer_index;
                 logical->current_loop_count = 0;
 
-                if ((state->current_buffer == -1)
-                    || !params->buffer_params[state->current_buffer].buffer
-                    || (params->buffer_params[state->current_buffer].bytes_count == 0)) {
+                if (!has_data(params, state->current_buffer)) {
                     // we are done
                     finished = data.invoke_callback(kern, mem, thread_id, scheduler_lock, voice_lock, SCE_NGS_PLAYER_END_OF_DATA, 0, 0);
                     break;
@@ -173,12 +174,21 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
             if (!still_playing)
                 break;
 
-            // The callback may have locked or unlocked the parameters and changed the buffers
-            params = data.get_parameters<SceNgsPlayerParams>(mem);
+            // The callback may have changed the buffers
             continue;
         }
 
-        runtime->decoder->source_channels = params->channels;
+        // Without a frequency the sound plays at the rate of the system
+        const bool needs_resampling = params->playback_frequency >= 1.f
+            && (params->playback_scalar != 1.f || static_cast<int>(params->playback_frequency) != sample_rate);
+        if (needs_resampling) {
+            // Nothing is taken from the buffer if it can't be played
+            const int source_rate = get_playback_rate(params->playback_frequency, params->playback_scalar);
+            if (source_rate == 0 || !ensure_stereo_rate_resampler(runtime->rate_resampler, logical->rate_resampler, source_rate, sample_rate))
+                break;
+        }
+
+        runtime->decoder->source_channels = channels;
         runtime->decoder->source_frequency = params->playback_frequency;
         // Enable ADPCM mode on the decoder if needed, and restore state
         runtime->decoder->he_adpcm = static_cast<bool>(params->type);
@@ -202,9 +212,9 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
         // Convert samples count to actual bytes count that we need
         uint32_t bytes_to_send;
         if (runtime->decoder->he_adpcm) {
-            bytes_to_send = (samples_needed + 27) / 28 * params->channels * 16;
+            bytes_to_send = (samples_needed + 27) / 28 * channels * 16;
         } else {
-            bytes_to_send = samples_needed * params->channels * sizeof(int16_t);
+            bytes_to_send = samples_needed * channels * sizeof(int16_t);
         }
 
         // makes the value 4 bits aligned so we have no issue with decoding, adpcm or not and whether the sound is mono or stereo
@@ -217,7 +227,7 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
         if (runtime->decoder->he_adpcm) {
             const uint32_t carried_bytes = static_cast<uint32_t>(logical->adpcm_buffer.size());
             const auto init_bytes_to_send = bytes_to_send;
-            const uint32_t frame_size = 0x10 * params->channels;
+            const uint32_t frame_size = 0x10 * channels;
             // We may have a partial HE-ADPCM frame carried over from the previous chunk,
             // so combine staged bytes with the current input before deciding how much is decodable.
             const auto combined_bytes = carried_bytes + bytes_to_send;
@@ -271,23 +281,20 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
         }
 
         if (!decoded_new_audio) {
+            // The start of a frame waits for the rest of it in the next buffer
+            silent_buffer_ends = 0;
             continue;
         }
 
         runtime->decoder->receive(nullptr, &samples_count);
+        if (samples_count.samples > 0)
+            silent_buffer_ends = 0;
 
         // Playback rate scaling
-        float src_sample_rate = params->playback_frequency;
-        if ((src_sample_rate >= 1.f) && ((params->playback_scalar != 1.f) || (static_cast<int>(src_sample_rate) != sample_rate))) {
+        if (needs_resampling) {
             runtime->decoded_chunk.resize(static_cast<size_t>(samples_count.samples) * sizeof(float) * 2);
             runtime->decoder->receive(runtime->decoded_chunk.data(), nullptr);
 
-            if (params->playback_scalar != 1.0f) {
-                src_sample_rate *= params->playback_scalar;
-            }
-
-            ensure_stereo_rate_resampler(runtime->rate_resampler, logical->rate_resampler,
-                static_cast<int>(src_sample_rate), sample_rate);
             process_stereo_rate_resampler(runtime->rate_resampler, logical->rate_resampler,
                 runtime->decoded_chunk.data(), samples_count.samples, logical->decoded_pcm);
 
@@ -297,23 +304,10 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
         }
     }
 
-    const uint32_t available_samples = logical->decoded_pcm.available_frames();
-    const uint32_t samples_to_be_passed = std::min<uint32_t>(available_samples, granularity);
-
-    if (available_samples >= static_cast<uint32_t>(granularity)) {
-        data.parent->products[0].data = logical->decoded_pcm.read_bytes();
-    } else {
-        data.ensure_scratch_size(static_cast<size_t>(granularity) * sizeof(float) * 2);
-        std::ranges::fill(data.scratch_data, 0);
-        if (available_samples > 0) {
-            std::memcpy(data.scratch_data.data(), logical->decoded_pcm.read_bytes(), static_cast<size_t>(available_samples) * sizeof(float) * 2);
-        }
-        data.parent->products[0].data = data.scratch_data.data();
-    }
-
-    logical->decoded_pcm.consume_frames(samples_to_be_passed);
-    state->samples_generated_since_key_on += samples_to_be_passed * params->channels;
-    state->samples_generated_total += samples_to_be_passed * params->channels;
+    const SceNgsPlayerParams *params = data.get_parameters<SceNgsPlayerParams>(mem);
+    const uint32_t samples_passed = data.output_grain(logical->decoded_pcm);
+    state->samples_generated_since_key_on += samples_passed * params->channels;
+    state->samples_generated_total += samples_passed * params->channels;
 
     return finished;
 }
