@@ -140,7 +140,8 @@ static int ret_net_errno(EmuEnvState &emuenv, int thread_id, int ret) {
 // Gives up the core before a call on sock, unless the app asked that it doesn't wait. A poll of the
 // app then keeps its core, like on a Vita.
 static void release_core_if_blocking(const SocketPtr &sock, int flags) {
-    if (sock && !sock->sockopt_so_nbio && !(flags & SCE_NET_MSG_DONTWAIT))
+    const auto *const posix = dynamic_cast<const PosixSocket *>(sock.get());
+    if (posix && !posix->sockopt_so_nbio && !(flags & SCE_NET_MSG_DONTWAIT))
         ThreadState::release_core();
 }
 
