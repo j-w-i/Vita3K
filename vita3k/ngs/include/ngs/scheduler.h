@@ -22,6 +22,8 @@
 #include <mem/ptr.h>
 
 #include <condition_variable>
+#include <expected>
+#include <mutex>
 #include <queue>
 #include <vector>
 
@@ -40,6 +42,12 @@ struct State;
 enum class PendingType {
     ReleaseRack
     // TODO add voice operations during system lock
+};
+
+enum class PatchError {
+    NotAvailable, // The source has no such output or no free slot
+    Dependency, // The destination already feeds the source
+    SystemMismatch, // The voices are in different systems
 };
 
 struct OperationPending {
@@ -65,9 +73,12 @@ struct VoiceScheduler {
     bool is_updating = false;
 
 protected:
+    // Queues the voice before the queued voices it feeds and after the ones that feed it
     void deque_insert(const MemState &mem, Voice *voice);
 
-    bool resort_to_respect_dependencies(const MemState &mem, Voice *source);
+    // Sorts the queue so that each voice comes before the ones it feeds. Voices with no route between
+    // them mostly keep their order.
+    void sort_queue(const MemState &mem);
 
     std::int32_t get_position(Voice *v);
 
@@ -82,6 +93,8 @@ public:
 
     void update(KernelState &kern, const MemState &mem, const SceUID thread_id);
 
-    Ptr<Patch> patch(const MemState &mem, SceNgsPatchSetupInfo *info);
+    // Connects two voices, or gives the reason they can't be. A route that closes a cycle is refused,
+    // since an update can't process each voice after all of its sources then.
+    std::expected<Ptr<Patch>, PatchError> patch(const MemState &mem, SceNgsPatchSetupInfo *info);
 };
 } // namespace ngs

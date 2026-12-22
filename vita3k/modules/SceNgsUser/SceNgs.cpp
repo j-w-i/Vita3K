@@ -92,6 +92,8 @@ enum SceNgsErrorCode : uint32_t {
     SCE_NGS_OK = 0,
     SCE_NGS_ERROR = 0x804A0001,
     SCE_NGS_ERROR_INVALID_ARG = 0x804A0002,
+    SCE_NGS_ERROR_DEPENDENCY = 0x804A0005,
+    SCE_NGS_ERROR_SYSTEM_MISMATCH = 0x804A000B,
     SCE_NGS_ERROR_INVALID_STATE = 0x804A0010,
     SCE_NGS_ERROR_PARAM_OUT_OF_RANGE = 0x804A0009,
     SCE_NGS_ERROR_INVALID_HANDLE = 0x804A000C,
@@ -232,9 +234,17 @@ EXPORT(int, sceNgsPatchCreateRouting, SceNgsPatchSetupInfo *patch_info, Ptr<ngs:
     if (!source)
         return RET_ERROR(SCE_NGS_ERROR);
 
-    *handle = source->rack->system->voice_scheduler.patch(emuenv.mem, patch_info);
-
-    if (!*handle) {
+    const auto patch = source->rack->system->voice_scheduler.patch(emuenv.mem, patch_info);
+    *handle = patch.value_or(Ptr<ngs::Patch>());
+    if (!patch) {
+        switch (patch.error()) {
+        case ngs::PatchError::Dependency:
+            return RET_ERROR(SCE_NGS_ERROR_DEPENDENCY);
+        case ngs::PatchError::SystemMismatch:
+            return RET_ERROR(SCE_NGS_ERROR_SYSTEM_MISMATCH);
+        case ngs::PatchError::NotAvailable:
+            break;
+        }
         return RET_ERROR(SCE_NGS_ERROR);
     }
 

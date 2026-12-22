@@ -169,7 +169,7 @@ void Voice::init(Rack *mama) {
 Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subindex, int32_t dest_index, Ptr<Voice> source, Ptr<Voice> dest) {
     const std::lock_guard<std::mutex> guard(*voice_mutex);
 
-    if (index >= MAX_OUTPUT_PORT) {
+    if (index < 0 || index >= MAX_OUTPUT_PORT) {
         // We don't have enough port for you!
         return {};
     }
