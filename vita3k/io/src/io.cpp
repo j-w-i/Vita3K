@@ -176,6 +176,7 @@ void init_device_paths(IOState &io) {
     io.device_paths.app0 = "app/" + io.app_path;
     io.device_paths.addcont0 = "addcont/" + io.addcont;
     io.device_paths.cache0.clear();
+    io.device_paths.savedata1.clear();
 }
 
 bool init_savedata_app_path(IOState &io, const fs::path &vita_fs_path) {
@@ -203,9 +204,15 @@ std::string translate_path(const char *path, VitaIoDevice &device, const IOState
     relative_path = device::normalize_path(relative_path);
 
     switch (device) {
-    case VitaIoDevice::savedata0: // Redirect savedata0: to ux0:user/00/savedata/<title_id>
-    case VitaIoDevice::savedata1: {
+    case VitaIoDevice::savedata0: { // Redirect savedata0: to ux0:user/00/savedata/<title_id>
         relative_path = device::remove_device_from_path(relative_path, device, device_paths.savedata0);
+        device = VitaIoDevice::ux0;
+        break;
+    }
+    case VitaIoDevice::savedata1: { // Redirect savedata1: to the save data that was mounted there
+        if (device_paths.savedata1.empty())
+            return std::string{};
+        relative_path = device::remove_device_from_path(relative_path, device, device_paths.savedata1);
         device = VitaIoDevice::ux0;
         break;
     }
@@ -525,6 +532,11 @@ static int unknown_device_error(const char *path) {
     return std::strchr(path, ':') ? SCE_ERROR_ERRNO_ENODEV : SCE_ERROR_ERRNO_ENOENT;
 }
 
+// Whether the device is a mount point of the app that nothing is mounted on, which gives ENODEV
+static bool is_unmounted(const IOState::DevicePaths &device_paths, VitaIoDevice device) {
+    return (device == VitaIoDevice::savedata1 && device_paths.savedata1.empty()) || (device == VitaIoDevice::cache0 && device_paths.cache0.empty());
+}
+
 // The host checks of a guest path, false when the host can't hold the name
 static bool host_exists(const fs::path &path) {
     std::error_code ignored;
@@ -777,6 +789,8 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         return IO_ERROR(unknown_device_error(path));
     }
 
+    if (is_unmounted(io.device_paths, device))
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     const auto translated_path = translate_path(path, device, io.device_paths);
     if (translated_path.empty()) {
         LOG_ERROR("Cannot translate path: {}", path);
@@ -1345,6 +1359,8 @@ static int find_host_entry(IOState &io, const char *file, const fs::path &vita_f
         return unknown_device_error(file);
     }
 
+    if (is_unmounted(io.device_paths, device))
+        return SCE_ERROR_ERRNO_ENODEV;
     const auto translated_path = translate_path(file, device, io.device_paths);
     file_path = find_host_path(io, device, translated_path, vita_fs_path);
     // A file used as a directory gives ENOTDIR
@@ -1754,9 +1770,11 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
         return IO_ERROR(unknown_device_error(file));
     }
 
+    if (is_unmounted(io.device_paths, device))
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     const auto translated_path = translate_path(file, device, io.device_paths);
     if (translated_path.empty()) {
-        LOG_ERROR("Cannot translate path: {}", translated_path);
+        LOG_ERROR("Cannot translate path: {}", file);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
@@ -1886,6 +1904,8 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
     auto device = device::get_device(path);
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));
+    if (is_unmounted(io.device_paths, device))
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     const auto translated_path = translate_path(path, device, io.device_paths);
 
     const auto entry_path = find_host_path(io, device, translated_path, vita_fs_path);
@@ -1980,6 +2000,8 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
     auto device = device::get_device(dir);
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(dir));
+    if (is_unmounted(io.device_paths, device))
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     const auto translated_path = translate_path(dir, device, io.device_paths);
     if (translated_path.empty()) {
         LOG_ERROR("Failed to translate path: {}", dir);
@@ -2059,6 +2081,8 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
         return IO_ERROR(unknown_device_error(dir));
     }
 
+    if (is_unmounted(io.device_paths, device))
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     const auto translated_path = translate_path(dir, device, io.device_paths);
     if (translated_path.empty()) {
         LOG_ERROR("Cannot translate path: {}", dir);
