@@ -24,6 +24,7 @@
 #include <kernel/object_store.h>
 #include <kernel/sync_primitives.h>
 #include <kernel/types.h>
+#include <kernel/vm_exception.h>
 #include <mem/allocator.h>
 #include <mem/ptr.h>
 #include <mem/util.h>
@@ -193,6 +194,8 @@ struct KernelState {
     KernelObjects objects;
     // The objects the kernel made for itself, which no guest UID reaches
     KernelObjects kernel_objects;
+    // The faults of VM threads, a new one for each process
+    VmExceptionsRef vm_exceptions;
 
     ThreadStateRefs threads;
     void *jni_env;

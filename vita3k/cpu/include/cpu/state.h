@@ -144,7 +144,9 @@ private:
     const Address addr;
 };
 
-CPUStatePtr init_cpu(bool cpu_opt, SceUID thread_id, std::size_t processor_id, MemState &mem);
+// With precise_faults, guest code stops at the instruction that faults, so that it can run again. It
+// costs a check after each memory access that isn't a plain host access.
+CPUStatePtr init_cpu(bool cpu_opt, bool precise_faults, SceUID thread_id, std::size_t processor_id, MemState &mem);
 
 // The CPU state running on this host thread, for signal handlers
 void set_current_cpu_state(CPUState *state);

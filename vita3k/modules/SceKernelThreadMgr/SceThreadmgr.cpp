@@ -1669,14 +1669,46 @@ EXPORT(SceInt32, _sceKernelWaitEventFlagCB, SceUID evfId, SceUInt32 bitPattern, 
     return wait_event_flag_syscall(emuenv, export_name, thread_id, evfId, bitPattern, waitMode, opt, true);
 }
 
-EXPORT(int, _sceKernelWaitException) {
-    TRACY_FUNC(_sceKernelWaitException);
-    return UNIMPLEMENTED();
+// Waits for a VM thread to fault, on copies of the info and the timeout
+static SceInt32 wait_exception(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> user_info, Ptr<SceUInt32> timeout, bool callbacks) {
+    if (types & ~SCE_KERNEL_VM_EXCEPTION_MASK)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_TYPE);
+    SceKernelVmExceptionInfo info{};
+    if (user_info) {
+        if (!copy_from_guest(emuenv.mem, &info.size, user_info.address(), sizeof(info.size)))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        if (info.size > sizeof(info))
+            return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+        if (!copy_from_guest(emuenv.mem, &info, user_info.address(), info.size))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    }
+    SceUInt32 time_left;
+    if (!copy_timeout_in(emuenv.mem, timeout, time_left))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    VmExceptions::Record record;
+    const SceInt32 result = emuenv.kernel.vm_exceptions->wait(*emuenv.kernel.get_thread(thread_id), types, record, timeout ? &time_left : nullptr, callbacks);
+    if (result == SCE_KERNEL_OK && user_info) {
+        const SceSize size = info.size;
+        info.threadId = record.thread_id;
+        info.type = record.type;
+        if (record.type == SCE_KERNEL_VM_EXCEPTION_DATA_ABORT)
+            info.address = record.address;
+        if (!copy_to_guest(emuenv.mem, user_info.address(), &info, size))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    }
+    if (!copy_timeout_out(emuenv.mem, timeout, time_left))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(int, _sceKernelWaitExceptionCB) {
-    TRACY_FUNC(_sceKernelWaitExceptionCB);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, _sceKernelWaitException, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> info, Ptr<SceUInt32> timeout) {
+    TRACY_FUNC(_sceKernelWaitException, types, info, timeout);
+    return wait_exception(emuenv, export_name, thread_id, types, info, timeout, false);
+}
+
+EXPORT(SceInt32, _sceKernelWaitExceptionCB, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> info, Ptr<SceUInt32> timeout) {
+    TRACY_FUNC(_sceKernelWaitExceptionCB, types, info, timeout);
+    return wait_exception(emuenv, export_name, thread_id, types, info, timeout, true);
 }
 
 EXPORT(int, _sceKernelWaitLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<SceUInt32> timeout) {

@@ -2161,14 +2161,16 @@ EXPORT(SceInt32, sceKernelWaitEventFlagCB, SceUID evfId, SceUInt32 bitPattern, S
     return CALL_EXPORT(_sceKernelWaitEventFlagCB, evfId, bitPattern, waitMode, Ptr<const SceKernelWaitEventFlagOpt>(block.address()));
 }
 
-EXPORT(int, sceKernelWaitException) {
-    TRACY_FUNC(sceKernelWaitException);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceKernelWaitException, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> info, Ptr<SceUInt32> timeout) {
+    TRACY_FUNC(sceKernelWaitException, types, info, timeout);
+    const GuestStackAlloc frame(*emuenv.kernel.get_thread(thread_id)->cpu, FORWARD_FRAME_SIZE);
+    return CALL_EXPORT(_sceKernelWaitException, types, info, timeout);
 }
 
-EXPORT(int, sceKernelWaitExceptionCB) {
-    TRACY_FUNC(sceKernelWaitExceptionCB);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceKernelWaitExceptionCB, SceUInt32 types, Ptr<SceKernelVmExceptionInfo> info, Ptr<SceUInt32> timeout) {
+    TRACY_FUNC(sceKernelWaitExceptionCB, types, info, timeout);
+    const GuestStackAlloc frame(*emuenv.kernel.get_thread(thread_id)->cpu, FORWARD_FRAME_SIZE);
+    return CALL_EXPORT(_sceKernelWaitExceptionCB, types, info, timeout);
 }
 
 EXPORT(int, sceKernelWaitLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<SceUInt32> timeout) {

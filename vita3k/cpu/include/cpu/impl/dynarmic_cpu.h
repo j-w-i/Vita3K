@@ -35,14 +35,18 @@ class DynarmicCPU : public CPUState {
 
     bool log_mem = false;
     bool log_code = false;
-    bool cpu_opt;
+    const bool cpu_opt;
+    const bool precise_faults;
+    // The fault that ended the last run, the first one if the code ran on into more
+    GuestFault fault = GuestFault::none;
+    Address fault_address = 0;
     // The last SVC was the return kind
     bool import_returns = false;
 
     std::unique_ptr<Dynarmic::A32::Jit> make_jit();
 
 public:
-    DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_id, bool cpu_opt);
+    DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_id, bool cpu_opt, bool precise_faults);
     ~DynarmicCPU() override;
     GuestExit run(RunMode mode) override;
     void request_stop() override;

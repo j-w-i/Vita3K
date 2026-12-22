@@ -21,6 +21,23 @@
 
 namespace arm {
 
+bool condition_passed(uint32_t cond, uint32_t cpsr) {
+    const bool n = cpsr & CPSR_N, z = cpsr & CPSR_Z, c = cpsr & CPSR_C, v = cpsr & CPSR_V;
+    bool passed = true;
+    switch (cond >> 1) {
+    case 0: passed = z; break; // EQ
+    case 1: passed = c; break; // CS
+    case 2: passed = n; break; // MI
+    case 3: passed = v; break; // VS
+    case 4: passed = c && !z; break; // HI
+    case 5: passed = n == v; break; // GE
+    case 6: passed = n == v && !z; break; // GT
+    default: return true; // AL and the unconditional instructions
+    }
+    // An odd condition is the opposite of the one before it
+    return passed != static_cast<bool>(cond & 1);
+}
+
 uint32_t encode_arm_inst(Instruction type, uint32_t immed, uint16_t reg) {
     switch (type) {
     case Instruction::MOVW:

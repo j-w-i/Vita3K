@@ -102,6 +102,7 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     self_auth_info.reset();
     // A new process registers its own libkernel addresses
     libkernel_addresses = {};
+    vm_exceptions = VmExceptionsRef::make();
     timers.start();
     corenum_allocator.set_max_core_count(MAX_CORE_COUNT);
     process_start = util::steady_time_us();
@@ -179,7 +180,7 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
     if (new_core_num < 0)
         LOG_ERROR("Out of core number to allocate, use 0");
     const int core_num = std::max(new_core_num, 0);
-    CPUStatePtr cpu = init_cpu(cpu_opt, id, static_cast<std::size_t>(core_num), mem);
+    CPUStatePtr cpu = init_cpu(cpu_opt, attr & SCE_KERNEL_THREAD_ATTR_VM, id, static_cast<std::size_t>(core_num), mem);
     if (!cpu) {
         if (new_core_num >= 0)
             corenum_allocator.free_corenum(new_core_num);

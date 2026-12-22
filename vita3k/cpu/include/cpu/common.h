@@ -39,6 +39,16 @@ using CPUStatePtr = std::unique_ptr<CPUState>;
 
 inline constexpr std::size_t MAX_CORE_COUNT = 150;
 
+// What a fault was
+enum class GuestFault : uint8_t {
+    none,
+    // An access of data that the memory doesn't allow, or that isn't aligned for its instruction
+    data_abort,
+    // A fetch from memory guest code may not run
+    prefetch_abort,
+    undefined_instruction,
+};
+
 // Why guest code stopped
 struct GuestExit {
     enum class Kind : uint8_t {
@@ -46,16 +56,19 @@ struct GuestExit {
         returned,
         // Guest code called an import, value is its NID
         import,
-        // A request_stop(), a breakpoint or a finished step
+        // A request_stop() or a finished step
         stopped,
-        // Guest code fetched from memory it may not run
+        // Guest code ran a BKPT, its own or the debugger's. The PC is at it.
+        breakpoint,
+        // Guest code faulted, value is the address a data abort accessed. With precise faults the PC
+        // is at the instruction and its registers are as before it, else it may be a bit further on.
         fault,
     };
     Kind kind;
     uint32_t value = 0;
-    // A breakpoint or a step that ran its instruction, so the debugger holds the thread. A stepped
-    // import has it too.
+    // A step that ran its instruction, so the debugger holds the thread. A stepped import has it too.
     bool debugger_stop = false;
+    GuestFault fault = GuestFault::none;
 };
 
 // An import's result, which the kernel writes to the registers when the call returns to guest code

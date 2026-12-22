@@ -1,0 +1,278 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+#include <cpu/impl/translate.h>
+
+#include <dynarmic/frontend/A32/a32_ir_emitter.h>
+#include <dynarmic/frontend/A32/a32_types.h>
+#include <dynarmic/ir/acc_type.h>
+#include <dynarmic/ir/basic_block.h>
+#include <dynarmic/ir/cond.h>
+#include <dynarmic/ir/terminal.h>
+
+#include <optional>
+
+namespace translate {
+namespace {
+
+using Dynarmic::A32::IREmitter;
+using Dynarmic::A32::Reg;
+using Dynarmic::IR::AccType;
+using Dynarmic::IR::Cond;
+namespace IR = Dynarmic::IR;
+
+constexpr uint32_t INSTRUCTION_SIZE = 4;
+
+constexpr uint32_t bits(uint32_t instruction, uint32_t low, uint32_t count) {
+    return (instruction >> low) & ((1U << count) - 1);
+}
+
+constexpr bool bit(uint32_t instruction, uint32_t index) {
+    return bits(instruction, index, 1) != 0;
+}
+
+constexpr Reg reg(uint32_t instruction, uint32_t low) {
+    return static_cast<Reg>(bits(instruction, low, 4));
+}
+
+// LDREX, STREX and their byte, halfword and doubleword forms
+struct Exclusive {
+    bool load;
+    // In bytes
+    uint32_t size;
+    Reg address;
+    uint32_t offset;
+    // The loaded or stored registers, the second only for a doubleword
+    Reg value;
+    Reg value_high;
+    // Gets the result of a store
+    Reg status;
+
+    // Dynarmic takes a store with these for unpredictable. A Vita stores the value and to the address
+    // from before the instruction, and then writes the status, like with a register of its own.
+    bool status_overlaps() const {
+        return !load && (status == address || status == value);
+    }
+};
+
+std::optional<Exclusive> decode_arm_exclusive(uint32_t instruction) {
+    // cccc 0001 1ssL nnnn dddd 1111 1001 mmmm, where L has 1111 for m and the value in d
+    if ((instruction & 0x0F800FF0) != 0x01800F90)
+        return std::nullopt;
+    const bool load = bit(instruction, 20);
+    if (load && bits(instruction, 0, 4) != 0xF)
+        return std::nullopt;
+    constexpr uint32_t sizes[] = { 4, 8, 1, 2 };
+    const uint32_t size = sizes[bits(instruction, 21, 2)];
+    Exclusive exclusive{ load, size, reg(instruction, 16), 0, reg(instruction, load ? 12 : 0) };
+    if (!load)
+        exclusive.status = reg(instruction, 12);
+    if (size == 8) {
+        // The values are an even register and the next one, but not the PC
+        if (bits(instruction, load ? 12 : 0, 1) != 0 || exclusive.value == Reg::LR)
+            return std::nullopt;
+        exclusive.value_high = exclusive.value + 1;
+        // A Vita raises an undefined instruction here
+        if (!load && (exclusive.status == exclusive.value || exclusive.status == exclusive.value_high))
+            return std::nullopt;
+    }
+    return exclusive;
+}
+
+std::optional<Exclusive> decode_thumb_exclusive(uint32_t instruction) {
+    Exclusive exclusive{ bit(instruction, 20), 4, reg(instruction, 16), 0, reg(instruction, 12) };
+    // 1110 1000 010L nnnn tttt dddd iiii iiii, where L has 1111 for d
+    if ((instruction & 0xFFE00000) == 0xE8400000) {
+        if (exclusive.load && bits(instruction, 8, 4) != 0xF)
+            return std::nullopt;
+        exclusive.offset = bits(instruction, 0, 8) * 4;
+        exclusive.status = reg(instruction, 8);
+        return exclusive;
+    }
+    // 1110 1000 110L nnnn tttt uuuu 01ss dddd, where L has 1111 for d, and u is 1111 but for a doubleword
+    if ((instruction & 0xFFE000C0) != 0xE8C00040 || (exclusive.load && bits(instruction, 0, 4) != 0xF))
+        return std::nullopt;
+    constexpr uint32_t sizes[] = { 1, 2, 0, 8 };
+    exclusive.size = sizes[bits(instruction, 4, 2)];
+    exclusive.status = reg(instruction, 0);
+    exclusive.value_high = reg(instruction, 8);
+    if (exclusive.size == 8) {
+        if (exclusive.value_high == Reg::PC || (exclusive.load && exclusive.value == exclusive.value_high))
+            return std::nullopt;
+        // A Vita raises an undefined instruction here
+        if (!exclusive.load && exclusive.status == exclusive.value_high)
+            return std::nullopt;
+    } else if (exclusive.size == 0 || exclusive.value_high != Reg::PC) {
+        return std::nullopt;
+    }
+    return exclusive;
+}
+
+// A load or store with an immediate offset that writes the address back to the register it loads or
+// stores. Dynarmic takes most of them for unpredictable. A Vita works like with two registers: a store
+// writes the value from before the instruction, and a load leaves the loaded value.
+struct SameRegister {
+    bool load;
+    // In bytes
+    uint32_t size;
+    bool sign_extend;
+    Reg both;
+    uint32_t offset;
+    // Whether the access is at the address with the offset, or at the one before
+    bool pre_index;
+};
+
+std::optional<SameRegister> decode_arm_same_register(uint32_t instruction) {
+    const Reg both = reg(instruction, 16);
+    const bool pre_index = bit(instruction, 24);
+    const bool write_back_bit = bit(instruction, 21);
+    // A post-index with W is an unprivileged access or another instruction
+    if (both != reg(instruction, 12) || both == Reg::PC || pre_index != write_back_bit)
+        return std::nullopt;
+    const bool load = bit(instruction, 20);
+    uint32_t size, offset;
+    bool sign_extend = false;
+    if ((instruction & 0x0E000000) == 0x04000000) {
+        size = bit(instruction, 22) ? 1 : 4;
+        offset = bits(instruction, 0, 12);
+    } else if ((instruction & 0x0E400090) == 0x00400090 && bits(instruction, 5, 2) != 0) {
+        // Without L, the signed forms are the doubleword accesses
+        sign_extend = bit(instruction, 6);
+        if (sign_extend && !load)
+            return std::nullopt;
+        size = bit(instruction, 5) ? 2 : 1;
+        offset = bits(instruction, 8, 4) << 4 | bits(instruction, 0, 4);
+    } else {
+        return std::nullopt;
+    }
+    return SameRegister{ load, size, sign_extend, both, bit(instruction, 23) ? offset : 0 - offset, pre_index };
+}
+
+std::optional<SameRegister> decode_thumb_same_register(uint32_t instruction) {
+    // 1111 100S 0ssL nnnn tttt 1PU1 iiii iiii
+    if ((instruction & 0xFE800900) != 0xF8000900)
+        return std::nullopt;
+    const Reg both = reg(instruction, 16);
+    const uint32_t size_bits = bits(instruction, 21, 2);
+    const bool load = bit(instruction, 20);
+    const bool sign_extend = bit(instruction, 24);
+    if (both != reg(instruction, 12) || both == Reg::PC || size_bits == 3 || (sign_extend && (!load || size_bits == 2)))
+        return std::nullopt;
+    const uint32_t offset = bits(instruction, 0, 8);
+    return SameRegister{ load, 1U << size_bits, sign_extend, both, bit(instruction, 9) ? offset : 0 - offset, bit(instruction, 10) };
+}
+
+void emit(const Exclusive &exclusive, const IR::U32 &address, IREmitter &ir) {
+    if (exclusive.load) {
+        switch (exclusive.size) {
+        case 1: ir.SetRegister(exclusive.value, ir.ZeroExtendByteToWord(ir.ExclusiveReadMemory8(address, AccType::ATOMIC))); break;
+        case 2: ir.SetRegister(exclusive.value, ir.ZeroExtendHalfToWord(ir.ExclusiveReadMemory16(address, AccType::ATOMIC))); break;
+        case 4: ir.SetRegister(exclusive.value, ir.ExclusiveReadMemory32(address, AccType::ATOMIC)); break;
+        default: {
+            const auto [low, high] = ir.ExclusiveReadMemory64(address, AccType::ATOMIC);
+            ir.SetRegister(exclusive.value, low);
+            ir.SetRegister(exclusive.value_high, high);
+        }
+        }
+        return;
+    }
+    const IR::U32 value = ir.GetRegister(exclusive.value);
+    IR::U32 status;
+    switch (exclusive.size) {
+    case 1: status = ir.ExclusiveWriteMemory8(address, ir.LeastSignificantByte(value), AccType::ATOMIC); break;
+    case 2: status = ir.ExclusiveWriteMemory16(address, ir.LeastSignificantHalf(value), AccType::ATOMIC); break;
+    case 4: status = ir.ExclusiveWriteMemory32(address, value, AccType::ATOMIC); break;
+    default: status = ir.ExclusiveWriteMemory64(address, value, ir.GetRegister(exclusive.value_high), AccType::ATOMIC); break;
+    }
+    ir.SetRegister(exclusive.status, status);
+}
+
+void emit(const SameRegister &access, IREmitter &ir) {
+    const IR::U32 base = ir.GetRegister(access.both);
+    const IR::U32 written_back = ir.Add(base, ir.Imm32(access.offset));
+    const IR::U32 address = access.pre_index ? written_back : base;
+    if (access.load) {
+        IR::U32 value;
+        if (access.size == 4) {
+            value = ir.ReadMemory32(address, AccType::NORMAL);
+        } else if (access.size == 2) {
+            const IR::U16 half = ir.ReadMemory16(address, AccType::NORMAL);
+            value = access.sign_extend ? ir.SignExtendHalfToWord(half) : ir.ZeroExtendHalfToWord(half);
+        } else {
+            const IR::U8 byte = ir.ReadMemory8(address, AccType::NORMAL);
+            value = access.sign_extend ? ir.SignExtendByteToWord(byte) : ir.ZeroExtendByteToWord(byte);
+        }
+        ir.SetRegister(access.both, value);
+        return;
+    }
+    if (access.size == 4)
+        ir.WriteMemory32(address, base, AccType::NORMAL);
+    else if (access.size == 2)
+        ir.WriteMemory16(address, ir.LeastSignificantHalf(base), AccType::NORMAL);
+    else
+        ir.WriteMemory8(address, ir.LeastSignificantByte(base), AccType::NORMAL);
+    ir.SetRegister(access.both, written_back);
+}
+
+} // namespace
+
+bool instruction(uint32_t instruction, bool thumb, IREmitter &ir, CheckAlignment check_alignment, uint64_t user) {
+    const Cond cond = thumb ? ir.current_location.IT().Cond() : static_cast<Cond>(bits(instruction, 28, 4));
+    // In ARM code, NV marks other instructions
+    if (cond == Cond::NV)
+        return true;
+    std::optional<Exclusive> exclusive = thumb ? decode_thumb_exclusive(instruction) : decode_arm_exclusive(instruction);
+    // Dynarmic raises its exception for the PC as an operand
+    if (exclusive && (exclusive->address == Reg::PC || exclusive->value == Reg::PC || (!exclusive->load && exclusive->status == Reg::PC)))
+        exclusive.reset();
+    std::optional<SameRegister> same_register;
+    if (!exclusive)
+        same_register = thumb ? decode_thumb_same_register(instruction) : decode_arm_same_register(instruction);
+    if (!exclusive && !same_register)
+        return true;
+
+    if (cond != Cond::AL) {
+        // A condition applies to a whole block, so the instruction gets its own
+        if (!ir.block.empty()) {
+            ir.SetTerm(IR::Term::LinkBlockFast{ ir.current_location });
+            return false;
+        }
+        ir.block.SetCondition(cond);
+        ir.block.SetConditionFailedLocation(ir.current_location.AdvancePC(INSTRUCTION_SIZE).AdvanceIT());
+    }
+    if (exclusive) {
+        IR::U32 address = ir.GetRegister(exclusive->address);
+        if (exclusive->offset != 0)
+            address = ir.Add(address, ir.Imm32(exclusive->offset));
+        if (exclusive->size > 1)
+            ir.CallHostFunction(check_alignment, ir.Imm64(user), ir.ZeroExtendWordToLong(address), ir.Imm64(exclusive->size));
+        // Dynarmic translates the rest of the instruction without a new block
+        if (cond == Cond::AL && !exclusive->status_overlaps())
+            return true;
+        emit(*exclusive, address, ir);
+    } else {
+        emit(*same_register, ir);
+    }
+    ir.current_location = ir.current_location.AdvancePC(INSTRUCTION_SIZE).AdvanceIT();
+    if (ir.current_location.SingleStepping())
+        ir.SetTerm(IR::Term::LinkBlock{ ir.current_location });
+    else
+        ir.SetTerm(IR::Term::LinkBlockFast{ ir.current_location });
+    return false;
+}
+
+} // namespace translate

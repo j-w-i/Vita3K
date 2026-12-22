@@ -17,7 +17,9 @@
 
 #include "cpu/common.h"
 #include <cpu/arm.h>
+#include <cpu/disasm/functions.h>
 #include <cpu/impl/dynarmic_cpu.h>
+#include <cpu/impl/translate.h>
 #include <cpu/state.h>
 #include <util/log.h>
 
@@ -31,6 +33,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 class ArmDynarmicCP15 : public Dynarmic::A32::Coprocessor {
 public:
@@ -128,14 +131,50 @@ public:
         LOG_TRACE("{} ({}): {} {}", log_hex(self_), self.cpu.thread_id, log_hex(address), disassembly);
     }
 
+    // The instruction at pc, as translate::instruction() takes it, or nothing if it can't be fetched
+    std::optional<uint32_t> read_instruction(bool is_thumb, Dynarmic::A32::VAddr pc) {
+        const uint32_t size = is_thumb ? sizeof(uint16_t) : sizeof(uint32_t);
+        if (!is_runnable_addr_len(cpu.mem, pc, size))
+            return std::nullopt;
+        if (!is_thumb)
+            return *Ptr<uint32_t>(pc).get(cpu.mem);
+        const uint32_t first = *Ptr<uint16_t>(pc).get(cpu.mem);
+        if (!arm::is_thumb32(first))
+            return first;
+        if (!is_runnable_addr_len(cpu.mem, pc + size, size))
+            return std::nullopt;
+        return first << 16 | *Ptr<uint16_t>(pc + size).get(cpu.mem);
+    }
+
+    static void CheckAlignment(uint64_t self, uint64_t address, uint64_t size) {
+        if (address % size != 0)
+            reinterpret_cast<ArmDynarmicCallback *>(self)->data_abort("exclusive access", static_cast<Address>(address));
+    }
+
+    bool PreCodeReadHook(bool is_thumb, Dynarmic::A32::VAddr pc, Dynarmic::A32::IREmitter &ir) override {
+        // Dynarmic handles a fetch that fails
+        const std::optional<uint32_t> instruction = read_instruction(is_thumb, pc);
+        return !instruction || translate::instruction(*instruction, is_thumb, ir, &CheckAlignment, reinterpret_cast<uint64_t>(this));
+    }
+
     void PreCodeTranslationHook(bool is_thumb, Dynarmic::A32::VAddr pc, Dynarmic::A32::IREmitter &ir) override {
         if (cpu.log_code) {
             ir.CallHostFunction(&TraceInstruction, ir.Imm64(reinterpret_cast<uint64_t>(this)), ir.Imm64(pc), ir.Imm64(is_thumb));
         }
     }
 
-    // Logs the access to addr and stops the guest code with a fault
-    void fault(const char *access, Dynarmic::A32::VAddr addr) {
+    // Stops the guest code with a fault
+    void raise(GuestFault fault, Address address) {
+        if (cpu.fault == GuestFault::none) {
+            cpu.fault = fault;
+            cpu.fault_address = address;
+        }
+        // The JIT checks for a memory abort right after an access, if it is set up to
+        cpu.jit->HaltExecution(cpu.precise_faults && fault == GuestFault::data_abort ? HALT_FAULT | Dynarmic::HaltReason::MemoryAbort : HALT_FAULT);
+    }
+
+    // Logs the access to addr and stops the guest code with a data abort
+    void data_abort(const char *access, Dynarmic::A32::VAddr addr) {
         MemState &mem = cpu.mem;
         const uint32_t pc = cpu.get_pc();
         if (LOG_INVALID_ACCESS) {
@@ -149,13 +188,13 @@ public:
         } else {
             LOG_ERROR("Invalid {} at 0x{:x} by thread {} (pc 0x{:x})", access, addr, cpu.thread_id, pc);
         }
-        cpu.jit->HaltExecution(HALT_FAULT);
+        raise(GuestFault::data_abort, addr);
     }
 
     template <typename T>
     T MemoryRead(Dynarmic::A32::VAddr addr) {
         if (!is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
-            fault("read", addr);
+            data_abort("read", addr);
             return 0;
         }
         const T ret = *Ptr<T>(addr).get(cpu.mem);
@@ -184,7 +223,7 @@ public:
     template <typename T>
     void MemoryWrite(Dynarmic::A32::VAddr addr, T value) {
         if (!is_storable_addr_len(cpu.mem, addr, sizeof(T))) {
-            fault("write", addr);
+            data_abort("write", addr);
             return;
         }
         *Ptr<T>(addr).get(cpu.mem) = value;
@@ -211,9 +250,8 @@ public:
 
     template <typename T>
     bool MemoryWriteExclusive(Dynarmic::A32::VAddr addr, T value, T expected) {
-        // An exclusive access also faults at an address that isn't a multiple of its size
-        if (addr % sizeof(T) != 0 || !is_storable_addr_len(cpu.mem, addr, sizeof(T))) {
-            fault("exclusive write", addr);
+        if (!is_storable_addr_len(cpu.mem, addr, sizeof(T))) {
+            data_abort("exclusive write", addr);
             return false;
         }
         const bool result = Ptr<T>(addr).atomic_compare_and_swap(cpu.mem, value, expected);
@@ -243,18 +281,45 @@ public:
         LOG_ERROR("Unimplemented instruction at address {}:\n{}", log_hex(addr), cpu.get_context().description());
     }
 
+    // Puts the PC back at the instruction that raised an exception
+    void return_to(uint32_t pc) {
+        cpu.set_pc(cpu.is_thumb_mode() ? pc | arm::THUMB_BIT : pc);
+    }
+
+    // An instruction that Dynarmic doesn't know or takes for unpredictable. One that doesn't exist
+    // faults, and any other is skipped, since a Vita may run it.
+    void unknown_instruction(const char *what, uint32_t pc, bool unpredictable) {
+        const bool thumb = cpu.is_thumb_mode();
+        const uint32_t instruction = read_instruction(thumb, pc).value_or(0);
+        // Dynarmic checks an ARM instruction before its condition
+        if (!thumb && !arm::condition_passed(instruction >> 28, cpu.get_cpsr()))
+            return;
+        LOG_WARN("{} instruction at address 0x{:X}, instruction 0x{:X} ({})", what, pc, instruction, cpu.disassemble(pc, nullptr));
+        if (!unpredictable && is_undefined(cpu.disasm)) {
+            LOG_CRITICAL("Undefined instruction 0x{:X} at 0x{:X} in thread {}, ending the app\n{}", instruction, pc, cpu.thread_id, cpu.get_context().description());
+            return_to(pc);
+            raise(GuestFault::undefined_instruction, pc);
+        } else {
+            InterpreterFallback(pc, 1);
+        }
+    }
+
     void ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception exception) override {
         switch (exception) {
         case Dynarmic::A32::Exception::Breakpoint:
             cpu.jit->HaltExecution(HALT_BREAKPOINT);
-            cpu.set_pc(cpu.is_thumb_mode() ? pc | arm::THUMB_BIT : pc);
+            return_to(pc);
             break;
         case Dynarmic::A32::Exception::NoExecuteFault:
-            LOG_CRITICAL("PC is 0x{:x} in thread {}, ending the app\n{}", pc, cpu.thread_id, cpu.get_context().description());
-            cpu.jit->HaltExecution(HALT_FAULT);
+            LOG_CRITICAL("PC is 0x{:x} in thread {}\n{}", pc, cpu.thread_id, cpu.get_context().description());
+            return_to(pc);
+            raise(GuestFault::prefetch_abort, pc);
             break;
         case Dynarmic::A32::Exception::WaitForInterrupt:
-            cpu.jit->HaltExecution(HALT_RETURN);
+            // The return address has one after a NOP. Anywhere else it waits for an interrupt, which
+            // comes soon enough to go on at once.
+            if (pc == (cpu.return_pc & ~arm::THUMB_BIT) + sizeof(arm::THUMB_NOP))
+                cpu.jit->HaltExecution(HALT_RETURN);
             break;
         case Dynarmic::A32::Exception::PreloadDataWithIntentToWrite:
         case Dynarmic::A32::Exception::PreloadData:
@@ -265,16 +330,13 @@ public:
         case Dynarmic::A32::Exception::Yield:
             break;
         case Dynarmic::A32::Exception::UndefinedInstruction:
-            LOG_WARN("Undefined instruction at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryRead32(pc), cpu.disassemble(pc, nullptr));
-            InterpreterFallback(pc, 1);
+            unknown_instruction("Undefined", pc, false);
             break;
         case Dynarmic::A32::Exception::UnpredictableInstruction:
-            LOG_WARN("Unpredictable instruction at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryRead32(pc), cpu.disassemble(pc, nullptr));
-            InterpreterFallback(pc, 1);
+            unknown_instruction("Unpredictable", pc, true);
             break;
         case Dynarmic::A32::Exception::DecodeError:
-            LOG_WARN("Decode error at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryRead32(pc), cpu.disassemble(pc, nullptr));
-            InterpreterFallback(pc, 1);
+            unknown_instruction("Undecodable", pc, false);
             break;
         default:
             LOG_WARN("Unknown exception {} Raised at pc = 0x{:x}", static_cast<size_t>(exception), pc);
@@ -312,15 +374,17 @@ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
     config.processor_id = processor_id;
     config.optimizations = cpu_opt ? Dynarmic::all_safe_optimizations : Dynarmic::no_optimizations;
     config.enable_cycle_counting = false;
+    config.check_halt_on_memory_access = precise_faults;
 
     return std::make_unique<Dynarmic::A32::Jit>(config);
 }
 
-DynarmicCPU::DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_id, bool cpu_opt)
+DynarmicCPU::DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_id, bool cpu_opt, bool precise_faults)
     : CPUState(mem, thread_id, processor_id)
     , cb(std::make_unique<ArmDynarmicCallback>(*this))
     , cp15(std::make_shared<ArmDynarmicCP15>())
-    , cpu_opt(cpu_opt) {
+    , cpu_opt(cpu_opt)
+    , precise_faults(precise_faults) {
     jit = make_jit();
 }
 
@@ -340,7 +404,7 @@ GuestExit DynarmicCPU::run(RunMode mode) {
     // The NID is the word after the SVC and its return instruction. A stepped SVC reports the debugger stop with it.
     // A fault comes first, since the code up to an import ran on with the access left out
     if (Dynarmic::Has(reason, HALT_FAULT))
-        return { GuestExit::Kind::fault };
+        return { GuestExit::Kind::fault, fault_address, false, std::exchange(fault, GuestFault::none) };
     if (Dynarmic::Has(reason, HALT_IMPORT)) {
         const uint32_t pc = get_pc();
         const uint32_t nid = *Ptr<uint32_t>(import_returns ? pc : pc + arm::ARM_INSTRUCTION_SIZE).get(mem);
@@ -352,9 +416,10 @@ GuestExit DynarmicCPU::run(RunMode mode) {
     // A run that halted stopped at the return address, and a step never returns
     if (!step && Dynarmic::Has(reason, HALT_RETURN))
         return { GuestExit::Kind::returned, get_reg(0) };
-    // A breakpoint, or a step that ran its instruction. A step that a pending stop request ended
-    // before its instruction has neither.
-    return { GuestExit::Kind::stopped, 0, Dynarmic::Has(reason, Dynarmic::HaltReason::Step | HALT_BREAKPOINT) };
+    if (Dynarmic::Has(reason, HALT_BREAKPOINT))
+        return { GuestExit::Kind::breakpoint };
+    // A step that a pending stop request ended before its instruction didn't run it
+    return { GuestExit::Kind::stopped, 0, Dynarmic::Has(reason, Dynarmic::HaltReason::Step) };
 }
 
 void DynarmicCPU::clear_exclusive() {

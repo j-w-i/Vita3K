@@ -442,6 +442,7 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
             lock.unlock();
         }
 
+        bool debugger_stop = exit.debugger_stop;
         // In this order, also when the import ended the thread: the import, the exclusive monitor,
         // the abort handler, then the debugger's hold
         switch (exit.kind) {
@@ -455,16 +456,24 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
             break;
         case GuestExit::Kind::returned:
             break;
+        case GuestExit::Kind::breakpoint:
+            after_kernel_call = false;
+            debugger_stop = kernel.debugger.takes_breakpoint(cpu->get_pc());
+            // The guest's own is a fault
+            if (!debugger_stop)
+                guest_fault(exit);
+            break;
         case GuestExit::Kind::fault:
-            // A fault in guest code ends the app, and the loop top then ends this thread
-            kernel.request_process_exit(0);
+            // The loop top then holds this thread or ends it
+            after_kernel_call = false;
+            guest_fault(exit);
             break;
         }
         // A host fault on protected guest memory, in guest code or in the import's host code
         if (const std::optional<Address> fault = cpu->take_abort())
             dispatch_abort(*fault);
         lock.lock();
-        if (exit.debugger_stop)
+        if (debugger_stop)
             debugger_hold = true;
         if (exit.kind == GuestExit::Kind::returned)
             return exit.value;

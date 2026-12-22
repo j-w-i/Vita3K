@@ -379,6 +379,9 @@ private:
     std::optional<uint32_t> run_callback(Address fn, std::initializer_list<uint32_t> args);
     // Ends the thread's run and returns whether it parks dormant for another start
     bool finish_run(std::unique_lock<std::mutex> &lock);
+    // Stops a VM thread for sceKernelWaitException after its guest code faulted, or ends the app. Without
+    // thread_mutex held.
+    void guest_fault(const GuestExit &exit);
     // Calls the guest's data abort handler with the abort context on the stack, without thread_mutex held
     void dispatch_abort(Address fault_addr);
     // Unlists cb and removes its UID, with thread_mutex held
