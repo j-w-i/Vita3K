@@ -256,6 +256,8 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
 
     const auto state = emuenv.kernel.obj_store.get<AudiodecState>();
     const DecoderPtr &decoder = lock_and_find(ctrl->handle, state->decoders, state->mutex);
+    if (!decoder)
+        return SCE_AUDIODEC_ERROR_NOT_HANDLE_IN_USE;
 
     uint8_t *es_data = ctrl->es_data.get(emuenv.mem);
     uint8_t *pcm_data = ctrl->pcm_data.get(emuenv.mem);
@@ -410,6 +412,8 @@ EXPORT(int, sceAudiodecPartlyDecode, SceAudiodecCtrl *ctrl, SceUInt32 samples_of
     }
 
     const std::shared_ptr<DecoderState> &decoder = lock_and_find(ctrl->handle, state->decoders, state->mutex);
+    if (!decoder)
+        return SCE_AUDIODEC_ERROR_NOT_HANDLE_IN_USE;
 
     uint8_t *es_data = ctrl->es_data.get(emuenv.mem);
     uint8_t *pcm_data = ctrl->pcm_data.get(emuenv.mem);

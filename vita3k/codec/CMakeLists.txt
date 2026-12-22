@@ -14,4 +14,15 @@ add_library(
 )
 
 target_include_directories(codec PUBLIC include)
-target_link_libraries(codec PRIVATE ffmpeg libatrac9 util) 
+target_link_libraries(codec PRIVATE ffmpeg libatrac9 util)
+
+if(NOT ANDROID)
+    add_executable(
+        codec-tests
+        tests/bit_writer.h
+        tests/mp3_tests.cpp
+    )
+
+    target_link_libraries(codec-tests PRIVATE codec ffmpeg googletest util)
+    add_test(NAME codec COMMAND codec-tests)
+endif()
