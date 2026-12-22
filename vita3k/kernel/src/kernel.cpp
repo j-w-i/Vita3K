@@ -99,11 +99,12 @@ KernelState::KernelState()
     , msg_pipe_requests(*this) {
 }
 
-bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cpu_opt) {
+bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cpu_opt, bool core_per_thread) {
     self_auth_info.reset();
     // A new process registers its own libkernel addresses
     libkernel_addresses = {};
     timers.start();
+    scheduler.start(core_per_thread);
     corenum_allocator.set_max_core_count(MAX_CORE_COUNT);
     process_start = util::steady_time_us();
     base_tick = { rtc_base_ticks() };
@@ -229,6 +230,8 @@ Ptr<Ptr<void>> KernelState::get_thread_tls_addr(MemState &mem, SceUID thread_id,
 }
 
 void KernelState::remove_threads() {
+    // No thread waits for a core another one keeps from here on
+    scheduler.open();
     // In UID order, finding the next thread with mutex held. A thread created meanwhile sees
     // process_exiting and deletes itself.
     SceUID last = std::numeric_limits<SceUID>::min();
@@ -295,6 +298,7 @@ void KernelState::set_threads_paused(bool paused) {
         return;
     // Set before the threads see it, so a thread that checks its holds meanwhile already sees it
     threads_paused = paused;
+    scheduler.set_paused(paused);
     for (auto &[_, thread] : threads)
         thread->pause_changed();
 }
@@ -309,6 +313,7 @@ void KernelState::set_threads_suspended(bool suspended) {
 void KernelState::deinit(MemState &mem) {
     process_exit();
     timers.stop();
+    scheduler.stop();
     threads.clear();
 
     {

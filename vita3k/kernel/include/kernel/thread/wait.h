@@ -84,6 +84,8 @@ struct WaitRequest {
     // The app's word that also gets the time left, or null. It is only reached while it is mapped, for
     // a call whose word may be freed before the wait ends.
     Ptr<SceUInt32> timeout;
+    // A condition variable wait, whose call goes on to take the mutex back
+    bool relocks = false;
     // The multiple event wait the thread is in, or null
     MultipleEventWait *multiple = nullptr;
 };

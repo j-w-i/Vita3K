@@ -20,6 +20,7 @@
 #include <cpu/common.h>
 #include <kernel/callback.h>
 #include <kernel/memory.h>
+#include <kernel/thread/scheduler.h>
 #include <kernel/types.h>
 #include <kernel/waitable.h>
 #include <mem/ptr.h>
@@ -63,7 +64,8 @@ inline bool is_user_priority(int priority) {
 // Values are what sceKernelGetThreadInfo reports
 enum class ThreadStatus : SceUInt32 {
     running = SCE_KERNEL_THREAD_STATUS_RUNNING,
-    ready = SCE_KERNEL_THREAD_STATUS_READY, // Its wait ended, and it goes on to RUNNING once it runs
+    ready = SCE_KERNEL_THREAD_STATUS_READY, // Its wait ended, or it waits for a core
+    standby = SCE_KERNEL_THREAD_STATUS_STANDBY, // Waits in the standby list of a core, only reported
     waiting = SCE_KERNEL_THREAD_STATUS_WAITING, // Waiting to be awaken by sync object or operation
     dormant = SCE_KERNEL_THREAD_STATUS_DORMANT, // Waiting for a job
     deleted = SCE_KERNEL_THREAD_STATUS_DELETED, // Gone for guest calls, until its host thread ends
@@ -99,7 +101,7 @@ struct VfpArea {
 // A thread, which its end waiters wait on like on any waitable object, and which is itself linked
 // in the wait queue of what it waits on. Lock order: the object's lock, which guards the end
 // waiters, then thread_mutex, then the thread_mutex of an end waiter it wakes, and the timer
-// service's lock last.
+// service's lock or the scheduler's last.
 struct ThreadState final : public WithClass<ThreadState, Waitable> {
 public:
     static constexpr UidClass uid_class = UidClass::thread;
@@ -139,6 +141,28 @@ public:
     // A thread only goes away once its end gave back what it held
     ~ThreadState() override;
 
+    // The guest thread this host thread runs, or null for one of the emulator's own threads
+    static ThreadState *current();
+    // Lets the calling guest thread, if there is one, go on although the threads it just woke are
+    // better, until its core switches for another reason
+    static void keep_core_after_wakes();
+    // Gives up the core of the calling guest thread, if there is one, before a host call that may block
+    // or take long. The thread goes on without a core until the end of its kernel call and queues for
+    // one before its next guest code. Meanwhile it shows WAITING. Unlike HostWait, it never sleeps for a
+    // core, so the thread may hold host locks.
+    static void release_core();
+    // Locks a host mutex whose holder may run guest code or be in a HostWait, giving up the core if it
+    // has to wait, since the holder may need it
+    template <typename Mutex>
+    [[nodiscard]] static std::unique_lock<Mutex> lock_releasing_core(Mutex &mutex) {
+        std::unique_lock<Mutex> lock(mutex, std::try_to_lock);
+        if (!lock) {
+            release_core();
+            lock.lock();
+        }
+        return lock;
+    }
+
     // The thread's current wait, guarded by the lock of the object it waits on
     // What it asked for, which the wakers read. Only queueing the thread sets it.
     const WaitRequest &wait_request() const { return wait_state.request; }
@@ -166,7 +190,8 @@ public:
     // the function leaves. Returns its r0, or nothing if the thread's or the app's end cut it short.
     std::optional<uint32_t> call_guest(Address fn, std::initializer_list<uint32_t> args);
     // Starts the dormant thread from another thread and returns its exit status once it ends, or
-    // the start's error. Used for module start and stop.
+    // the start's error. A guest thread that calls it waits without its core. Used for module start
+    // and stop.
     std::expected<uint32_t, int> start_and_wait(SceSize args, Ptr<void> argp);
 
     // Status and info
@@ -206,7 +231,9 @@ public:
     // exit_status. The end of each wait writes the time left to timeout.
     [[nodiscard]] SceInt32 wait_for_thread_end(ThreadState &waiter, SceInt32 *exit_status, SceUInt32 *timeout, bool callbacks);
     // A host call that blocks the thread inside an export, like an audio output, during which the
-    // thread counts as stopped. It shows WAITING with no wait object while it lives.
+    // thread counts as stopped and gives up its core. It shows WAITING with no wait object while it
+    // lives, and its end sleeps until the thread has a core again. A host lock the thread holds then
+    // must be one the others take with lock_releasing_core().
     class HostWait {
     public:
         explicit HostWait(ThreadState &thread);
@@ -216,7 +243,12 @@ public:
 
     private:
         ThreadState &thread;
+        // Inside another one, which this one leaves everything to
+        const bool nested;
     };
+    // Stops this thread inside its kernel call if a ForVM suspend holds it, with guard let go meanwhile,
+    // and returns whether it did
+    [[nodiscard]] bool stop_before_wait(std::unique_lock<std::mutex> &guard);
     // Only the thread itself touches it
     DisplayWaitBases display_waits;
 
@@ -307,14 +339,34 @@ private:
     // Begins a wait on target until the deadline, linked in the queue of object or of none. Whoever
     // ends it writes the time left to timeout, unless the wait has no deadline, and the timer service
     // ends it at a deadline. Shows the thread WAITING, which switches it out in its call, so its VFP
-    // state goes to the save area first. The lock must be held.
+    // state goes to the save area first, and gives its core up. The lock must be held.
     void begin_wait(WaitTarget target, Waitable *object, Deadline deadline, SceUInt32 *timeout);
-    // Clears the target and shows the thread READY, as whoever ends the wait does. The lock must be held.
-    void make_ready();
+    // Clears the target and makes the thread READY, as whoever ends the wait does. by_event tells that a
+    // simple event did. The lock must be held.
+    void make_ready(bool by_event = false);
+    // Sleeps with thread_mutex let go through lock until the thread owns a core
+    void take_core(std::unique_lock<std::mutex> &lock);
+    // Waits inside a kernel call until no ForVM suspend holds the thread anymore, without its core.
+    // The lock must be held.
+    void hold_in_call(std::unique_lock<std::mutex> &lock);
+    // The part of vm_suspend() that stops this thread
+    int suspend_and_wait();
+    // Gives the core up if another thread is to run there, and returns once this one has a core
+    // again, with thread_mutex let go meanwhile. Returns whether it did.
+    bool yield_core(std::unique_lock<std::mutex> &lock);
+    // Stops the thread right away for a hold if it waits for a core, which loses it its place
+    void hold_off_core();
+    // Takes the thread back into the ready queues once the last hold that took it out of them ended,
+    // and wakes it. Whoever ends a hold or the thread calls it.
+    void holds_changed();
+    // Whether something keeps the thread off the cores: the debugger or a ForVM suspend. The
+    // emulator pause doesn't, since it stops every thread where it is.
+    bool held_off_core() const { return !exiting() && (debugger_hold || vm_suspend_count > 0); }
     // Gives the thread its VFP state back as it runs again in its call, and shows it RUNNING. The lock
     // must be held.
     void switch_in();
-    // The status the guest sees: SUSPENDED for a thread a ForVM suspend holds at its stop
+    // The status the guest sees: SUSPENDED for a thread a ForVM suspend holds at its stop, and for one
+    // that can run what the scheduler does with it
     ThreadStatus shown_status() const;
     // Whether the thread is ending
     bool exiting() const { return ending != Ending::none; }
@@ -329,11 +381,11 @@ private:
     bool wait_vm_stop(std::unique_lock<std::mutex> &lock);
     // Whether the thread stopped inside a kernel call: waiting, READY after its wait, or held on the
     // way back from one
-    bool stopped_in_kernel_call() const { return status == ThreadStatus::waiting || status == ThreadStatus::ready || (parked && stopped_after_kernel_call); }
+    bool stopped_in_kernel_call() const { return status == ThreadStatus::waiting || status == ThreadStatus::ready || ((parked || off_queue) && stopped_after_kernel_call); }
     // Waits with thread_mutex held through lock until nothing holds the thread, parked meanwhile
     void stop_for_holds(std::unique_lock<std::mutex> &lock);
     // Whether the thread may run guest code now, or kernel code that changes its registers
-    bool runs() const { return status == ThreadStatus::running && !parked && !host_waiting; }
+    bool runs() const { return status == ThreadStatus::running && !parked && !off_queue && !host_waiting; }
     // Asks the thread to end, keeping a stronger request already made
     void request_ending(Ending how) { set_ending(std::max(ending, how)); }
     // Whether the thread waits with callbacks and one of them is pending, with thread_mutex held
@@ -397,21 +449,24 @@ private:
     // Fixed when the thread is created
     KernelState &kernel;
 
+    // The thread's place in the scheduler, guarded by the scheduler's lock. Only this thread's
+    // methods hand it over, with thread_mutex held but for the thread's own wait for a core.
+    SchedThread sched;
+
     mutable std::mutex thread_mutex;
-    // The one condition variable. The thread's waits, its dormant park and its holds wait on it,
-    // and so do other threads that wait for its status. Every change any of them reads notifies all.
+    // The thread's dormant park and its holds wait on it, and so do other threads that wait for its
+    // status. Every change any of them reads notifies all. The end of a wait reaches the thread through
+    // the scheduler instead, once it has a core.
     std::condition_variable cv;
 
     // The rest is guarded by mutex, unless it says otherwise
 
-    // Lifecycle. RUNNING, READY, WAITING, DORMANT or DELETED, SUSPENDED is only reported.
+    // Lifecycle. DORMANT, WAITING, READY from the end of a wait until the thread runs again, RUNNING
+    // whether it has a core or not, or DELETED. shown_status() gives what the guest sees.
     ThreadStatus status = ThreadStatus::dormant;
     // The exit status the guest sees: DORMANT until the first start, NOT_DORMANT while the thread
     // runs, then what it returned or exited with
     uint32_t returned_value = SCE_KERNEL_ERROR_DORMANT;
-    // The CPU the thread last ran on and how often it changed CPU, -1 until its first run
-    SceInt32 last_cpu = -1;
-    SceInt32 change_cpu_count = -1;
     Ending ending = Ending::none;
     // Run the thread start event once before guest code. Set by start().
     bool run_start_callback = false;
@@ -469,8 +524,13 @@ private:
     bool step_requested = false;
     // The thread waits for its holds before guest code, with its registers still
     bool parked = false;
+    // A hold took the thread off its core or out of its ready queue, and its end makes it ready again
+    bool off_queue = false;
     // Blocked in a host wait inside an export
     bool host_waiting = false;
+    // Waits in vm_suspend() for its target to stop. It counts as stopped itself then, so two threads that
+    // suspend each other both stop.
+    bool suspending = false;
 };
 
 ThreadState *Waitable::find_waiter(std::predicate<ThreadState &> auto pick) {

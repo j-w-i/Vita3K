@@ -108,11 +108,93 @@ void ThreadState::begin_wait(WaitTarget target, Waitable *object, Deadline deadl
         kernel.timers.arm(*this, deadline);
     vfp_area.save(cpu->get_context());
     update_status(ThreadStatus::waiting);
+    kernel.scheduler.leave(sched, Scheduler::Leave::wait);
 }
 
-void ThreadState::make_ready() {
+void ThreadState::make_ready(bool by_event) {
     wait_state.target = {};
     update_status(ThreadStatus::ready);
+    kernel.scheduler.make_ready(sched, by_event);
+}
+
+void ThreadState::take_core(std::unique_lock<std::mutex> &lock) {
+    lock.unlock();
+    kernel.scheduler.wait_for_core(sched);
+    lock.lock();
+}
+
+bool ThreadState::yield_core(std::unique_lock<std::mutex> &lock) {
+    if (!sched.yield_asked.load(std::memory_order_acquire))
+        return false;
+    const Scheduler::Yield yielded = kernel.scheduler.yield(sched);
+    if (yielded == Scheduler::Yield::kept_core)
+        return false;
+    // Preempted right after a call, the thread is switched out in it
+    const bool in_call = stopped_after_kernel_call;
+    if (in_call)
+        vfp_area.save(cpu->get_context());
+    // Whoever waits for it to stop can go on
+    cv.notify_all();
+    take_core(lock);
+    // The switch cleared the monitor
+    cpu->clear_exclusive();
+    if (in_call) {
+        CPUContext context = cpu->get_context();
+        // The fill only comes with a switch inside the call, whose result isn't a float
+        if (yielded == Scheduler::Yield::switched_in_call)
+            vfp_area.resume(context);
+        else
+            vfp_area.give_back(context);
+        cpu->set_context(context);
+    }
+    return true;
+}
+
+void ThreadState::hold_in_call(std::unique_lock<std::mutex> &lock) {
+    const bool outer = std::exchange(stopped_after_kernel_call, true);
+    parked = true;
+    while (vm_suspend_count > 0 && !exiting()) {
+        if (!off_queue) {
+            kernel.scheduler.leave(sched, Scheduler::Leave::call_end);
+            off_queue = true;
+        }
+        cv.notify_all();
+        // Whoever ended the hold queued the thread again
+        cv.wait(lock, [&] { return !off_queue; });
+        take_core(lock);
+    }
+    parked = false;
+    stopped_after_kernel_call = outer;
+}
+
+bool ThreadState::stop_before_wait(std::unique_lock<std::mutex> &guard) {
+    {
+        const std::lock_guard<std::mutex> lock(thread_mutex);
+        if (vm_suspend_count == 0 || exiting())
+            return false;
+    }
+    guard.unlock();
+    {
+        std::unique_lock<std::mutex> lock(thread_mutex);
+        vfp_area.save(cpu->get_context());
+        hold_in_call(lock);
+        switch_in();
+    }
+    guard.lock();
+    return true;
+}
+
+void ThreadState::hold_off_core() {
+    if (!off_queue && kernel.scheduler.take_off(sched))
+        off_queue = true;
+}
+
+void ThreadState::holds_changed() {
+    if (off_queue && !held_off_core()) {
+        off_queue = false;
+        kernel.scheduler.make_ready(sched);
+    }
+    cv.notify_all();
 }
 
 void ThreadState::switch_in() {
@@ -134,6 +216,7 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
     , init_priority(created_priority(init_priority))
     , init_affinity_mask(affinity_mask)
     , kernel(kernel)
+    , sched(id, this->cpu.get(), this->init_priority, affinity_mask)
     , base_priority(this->init_priority)
     , priority(this->init_priority)
     , affinity_mask(affinity_mask) {
@@ -219,11 +302,6 @@ int ThreadState::start(SceSize arglen, const Ptr<void> argp) {
     assert(held_flags.empty() && held_mutexes.empty() && held_rwlocks.empty());
     run_start_callback = true;
     returned_value = SCE_KERNEL_ERROR_NOT_DORMANT;
-    // Vita3K runs every thread as CPU 0, and a later start keeps the CPU fields
-    if (last_cpu == -1) {
-        last_cpu = 0;
-        change_cpu_count = 0;
-    }
     // A start clears a callback notification and a signal left from before, which its end keeps
     callback_pending = false;
     signal_pending = false;
@@ -234,12 +312,15 @@ int ThreadState::start(SceSize arglen, const Ptr<void> argp) {
     ceiling_bound = SCE_KERNEL_LOWEST_PRIORITY_KERNEL;
     priority = init_priority;
     affinity_mask = init_affinity_mask;
+    kernel.scheduler.set_priority(sched, priority);
+    kernel.scheduler.set_affinity_mask(sched, affinity_mask);
     tls_slot(TLS_CURRENT_PRIORITY) = priority;
     tls_slot(TLS_CPU_AFFINITY_MASK) = affinity_mask;
     if (const auto guest_entry = std::get_if<Ptr<const void>>(&entry))
         ctx.place_call(mem, guest_entry->address(), cpu->return_pc, { arglen, data_addr });
     cpu->set_context(ctx);
     update_status(ThreadStatus::running);
+    kernel.scheduler.make_ready(sched);
     return SCE_KERNEL_OK;
 }
 
@@ -283,7 +364,7 @@ void ThreadState::remove() {
     }
 
     // Wake the thread if it is parked dormant, held before its guest code or in a host wait
-    cv.notify_all();
+    holds_changed();
 }
 
 SceInt32 ThreadState::remove_dormant() {
@@ -308,6 +389,9 @@ void ThreadState::set_deleted() {
     uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
 }
 
+// The guest thread this host thread runs
+static thread_local ThreadState *current_thread = nullptr;
+
 namespace {
 // Sets the current CPU state of the host thread for signal handlers, and puts the previous one
 // back at the end of the scope
@@ -322,6 +406,8 @@ void ThreadState::run_loop() {
     // Signal handlers find the thread's CPU for the whole host thread, also while the thread ends
     // outside run_guest
     const CurrentCpuState current_cpu(*cpu);
+    current_thread = this;
+    Scheduler::bind(&sched);
 
     std::unique_lock<std::mutex> lock(thread_mutex);
     do {
@@ -333,6 +419,23 @@ void ThreadState::run_loop() {
             request_ending(Ending::exit);
         }
     } while (finish_run(lock));
+
+    Scheduler::bind(nullptr);
+    current_thread = nullptr;
+}
+
+ThreadState *ThreadState::current() {
+    return current_thread;
+}
+
+void ThreadState::keep_core_after_wakes() {
+    if (current_thread)
+        current_thread->kernel.scheduler.drop_own_request();
+}
+
+void ThreadState::release_core() {
+    if (current_thread)
+        current_thread->kernel.scheduler.release_core(current_thread->sched);
 }
 
 void ThreadState::run_kernel_worker() {
@@ -341,6 +444,8 @@ void ThreadState::run_kernel_worker() {
         if (exiting())
             return;
         update_status(ThreadStatus::running);
+        // Its wakes count as interrupts, since it isn't bound to this host thread
+        sched.runs_beside = true;
     }
     std::get<HostEntry>(entry)(*this);
 }
@@ -403,6 +508,8 @@ bool ThreadState::finish_run(std::unique_lock<std::mutex> &lock) {
                 *waiter.wait_request().out_status = static_cast<SceInt32>(returned_value);
             return true;
         });
+        // After the wakes, which come from the core the thread ends on
+        kernel.scheduler.leave(sched, Scheduler::Leave::end);
     }
     if (ending != Ending::exit)
         return false;
@@ -425,19 +532,27 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         if (exiting())
             return std::nullopt;
 
-        // The START handlers run once per start
-        if (std::exchange(run_start_callback, false))
+        // The START handlers run once per start, when the thread first has a core
+        if (std::exchange(run_start_callback, false)) {
+            take_core(lock);
             run_event_handlers(lock, SCE_KERNEL_THREAD_EVENT_TYPE_START);
+        }
 
         // After the start event, which runs as a nested call, so this level's own value is published
         stopped_after_kernel_call = after_kernel_call;
-        stop_for_holds(lock);
-        if (exiting())
-            return std::nullopt;
+        // The holds go first, so a thread that is to stop doesn't queue for a core. One may come while
+        // it waits for a core.
+        do {
+            stop_for_holds(lock);
+            if (exiting())
+                return std::nullopt;
+        } while (yield_core(lock));
         const bool step = step_requested;
 
         lock.unlock();
+        sched.enter_guest();
         const GuestExit exit = cpu->run(step ? CPUState::RunMode::single_step : CPUState::RunMode::run);
+        sched.leave_guest();
         if (step) {
             lock.lock();
             // A stop request made before the step ends it before its instruction, so the step goes
@@ -483,8 +598,10 @@ std::optional<uint32_t> ThreadState::run_host(std::unique_lock<std::mutex> &lock
     cv.wait(lock, [&] { return status == ThreadStatus::running || exiting(); });
     if (exiting())
         return std::nullopt;
-    if (std::exchange(run_start_callback, false))
+    if (std::exchange(run_start_callback, false)) {
+        take_core(lock);
         run_event_handlers(lock, SCE_KERNEL_THREAD_EVENT_TYPE_START);
+    }
     stop_for_holds(lock);
     if (exiting())
         return std::nullopt;
@@ -575,6 +692,10 @@ std::expected<uint32_t, int> ThreadState::start_and_wait(SceSize args, const Ptr
     // A refused start leaves the thread dormant
     if (const int error = start(args, argp))
         return std::unexpected(error);
+    // The caller's core is free meanwhile, since the thread may need it
+    std::optional<HostWait> waiting;
+    if (ThreadState *const caller = current())
+        waiting.emplace(*caller);
     std::unique_lock<std::mutex> lock(thread_mutex);
     cv.wait(lock, [&] { return status == ThreadStatus::dormant || status == ThreadStatus::deleted; });
     return returned_value;
@@ -642,10 +763,22 @@ ThreadStatus ThreadState::get_status() const {
 }
 
 ThreadStatus ThreadState::shown_status() const {
+    if (status != ThreadStatus::running && status != ThreadStatus::ready)
+        return status;
     // A ForVM suspend shows once the thread has stopped for it, and the host's holds never show
-    if (status == ThreadStatus::running && vm_suspend_count > 0 && parked)
+    if (vm_suspend_count > 0 && (parked || off_queue))
         return ThreadStatus::suspended;
-    return status;
+    switch (kernel.scheduler.snapshot(sched).state) {
+    case SchedThread::State::ready:
+        return ThreadStatus::ready;
+    case SchedThread::State::standby:
+        return ThreadStatus::standby;
+    case SchedThread::State::away:
+        // Blocked in a kernel call
+        return ThreadStatus::waiting;
+    default:
+        return ThreadStatus::running;
+    }
 }
 
 void ThreadState::set_ending(Ending how) {
@@ -666,9 +799,18 @@ void ThreadState::stop_for_holds(std::unique_lock<std::mutex> &lock) {
     if (in_call)
         vfp_area.save(cpu->get_context());
     parked = true;
-    cv.notify_all();
-    // The holds can change while the thread waits
-    cv.wait(lock, [&] { return !held(); });
+    do {
+        if (!off_queue && held_off_core()) {
+            kernel.scheduler.leave(sched, in_call || debugger_hold ? Scheduler::Leave::call_end : Scheduler::Leave::interrupt);
+            off_queue = true;
+        }
+        cv.notify_all();
+        // The holds can change while the thread waits
+        cv.wait(lock, [&] { return !held() || (!off_queue && held_off_core()); });
+        // Whoever ended the hold queued the thread again
+        if (!held())
+            take_core(lock);
+    } while (held());
     parked = false;
     // Without the fill, since an import's float result is already in d0
     if (in_call) {
@@ -689,19 +831,24 @@ int ThreadState::stack_free_size() const {
 }
 
 ThreadState::HostWait::HostWait(ThreadState &thread)
-    : thread(thread) {
+    : thread(thread)
+    , nested(thread.host_waiting) {
+    if (nested)
+        return;
     const std::lock_guard<std::mutex> lock(thread.thread_mutex);
     thread.host_waiting = true;
     thread.begin_wait({}, nullptr, Deadline::max(), nullptr);
 }
 
 ThreadState::HostWait::~HostWait() {
-    const std::lock_guard<std::mutex> lock(thread.thread_mutex);
+    if (nested)
+        return;
+    std::unique_lock<std::mutex> lock(thread.thread_mutex);
+    Waitable::end_wait(thread, SCE_KERNEL_OK);
     thread.host_waiting = false;
-    if (thread.status == ThreadStatus::waiting) {
-        Waitable::end_wait(thread, SCE_KERNEL_OK);
-        thread.switch_in();
-    }
+    // Not sleep(), since a ForVM suspend must not stop the thread here with the host locks it holds
+    thread.take_core(lock);
+    thread.switch_in();
 }
 
 SceInt32 ThreadState::wait_for_thread_end(ThreadState &waiter, SceInt32 *exit_status, SceUInt32 *timeout, bool callbacks) {
@@ -740,8 +887,14 @@ SceInt32 ThreadState::wait(WaitTarget target, Deadline deadline) {
 }
 
 SceInt32 ThreadState::sleep(std::unique_lock<std::mutex> &lock) {
-    cv.wait(lock, [&] { return status != ThreadStatus::waiting; });
-    // Before the call writes its result to the registers. A thread something holds goes on to its
+    // Whoever ends the wait queues the thread for a core
+    take_core(lock);
+    // A ForVM suspend stops the thread inside its call. Its callbacks are taken before that, and so are
+    // the results of a multiple event wait and a condition variable's mutex, if it is free.
+    const bool goes_on = std::exchange(wait_state.request.relocks, false) || wait_state.request.multiple || wait_state.result == SCE_KERNEL_ERROR_NOTIFY_CALLBACK;
+    if (vm_suspend_count > 0 && !goes_on)
+        hold_in_call(lock);
+    // Before the call writes its result to the registers. A thread something else holds goes on to its
     // holds, which keep it from its callbacks and its code.
     switch_in();
     return wait_state.result;
@@ -962,9 +1115,14 @@ SceKernelThreadInfo ThreadState::info() {
     info.waitId = reported.id;
     info.exitStatus = returned_value;
     info.fNotifyCallback = callback_pending ? 1 : 0;
-    info.currentCpuId = status == ThreadStatus::running ? last_cpu : -1;
-    info.lastExecutedCpuId = last_cpu;
-    info.changeCpuCount = change_cpu_count;
+    const Scheduler::ThreadSnapshot scheduled = kernel.scheduler.snapshot(sched);
+    info.currentCpuId = scheduled.current_cpu;
+    info.lastExecutedCpuId = scheduled.last_cpu;
+    info.runClocks = scheduled.run_time;
+    info.intrPreemptCount = scheduled.interrupt_preempts;
+    info.threadPreemptCount = scheduled.thread_preempts;
+    info.threadReleaseCount = scheduled.releases;
+    info.changeCpuCount = scheduled.core_changes;
     return info;
 }
 
@@ -993,6 +1151,7 @@ int ThreadState::change_base_priority(int new_priority) {
 
 void ThreadState::set_priority(int new_priority) {
     priority = new_priority;
+    kernel.scheduler.set_priority(sched, new_priority);
     if (tls)
         tls_slot(TLS_CURRENT_PRIORITY) = new_priority;
 }
@@ -1039,6 +1198,7 @@ SceInt32 ThreadState::change_affinity_mask(SceInt32 new_affinity_mask) {
     const std::lock_guard<std::mutex> lock(thread_mutex);
     if (tls)
         tls_slot(TLS_CPU_AFFINITY_MASK) = new_affinity_mask;
+    kernel.scheduler.set_affinity_mask(sched, new_affinity_mask);
     return std::exchange(affinity_mask, new_affinity_mask);
 }
 
@@ -1047,9 +1207,11 @@ void ThreadState::set_suspended(bool suspended) {
     debugger_hold = suspended;
     // A step the thread didn't take doesn't outlive the debugger's next call
     step_requested = false;
+    if (suspended)
+        hold_off_core();
     if (suspended && runs())
         cpu->request_stop();
-    cv.notify_all();
+    holds_changed();
 }
 
 bool ThreadState::step() {
@@ -1062,7 +1224,7 @@ bool ThreadState::step() {
     // once it is dormant or deleted
     step_requested = (status == ThreadStatus::running || status == ThreadStatus::ready || status == ThreadStatus::waiting) && !exiting();
     debugger_hold = false;
-    cv.notify_all();
+    holds_changed();
     // The thread holds for the debugger again after the instruction
     cv.wait(lock, [&] { return (debugger_hold && parked) || status == ThreadStatus::dormant || status == ThreadStatus::deleted; });
     return true;
@@ -1086,15 +1248,31 @@ void ThreadState::pause_changed() {
 }
 
 int ThreadState::vm_suspend() {
+    ThreadState *const caller = current();
+    const auto set_suspending = [caller](bool suspending) {
+        if (!caller)
+            return;
+        const std::lock_guard<std::mutex> lock(caller->thread_mutex);
+        caller->suspending = suspending;
+        caller->cv.notify_all();
+    };
+    set_suspending(true);
+    const int count = suspend_and_wait();
+    set_suspending(false);
+    return count;
+}
+
+int ThreadState::suspend_and_wait() {
     std::unique_lock<std::mutex> lock(thread_mutex);
     if (status == ThreadStatus::dormant)
         return SCE_KERNEL_ERROR_DORMANT;
     const int count = ++vm_suspend_count;
+    hold_off_core();
     if (runs())
         cpu->request_stop();
     cv.notify_all();
     // Like on a Vita, return once the thread has stopped, so its context holds still
-    cv.wait(lock, [&] { return parked || status != ThreadStatus::running || vm_suspend_count == 0 || exiting(); });
+    cv.wait(lock, [&] { return parked || off_queue || suspending || status != ThreadStatus::running || vm_suspend_count == 0 || exiting(); });
     return count;
 }
 
@@ -1107,13 +1285,13 @@ int ThreadState::vm_resume() {
         return SCE_KERNEL_ERROR_VM_NOT_SUSPENDED;
     // The thread's holds wait for the last resume, and so may a suspend that waits for it to stop
     if (--vm_suspend_count == 0)
-        cv.notify_all();
+        holds_changed();
     return vm_suspend_count;
 }
 
 bool ThreadState::wait_vm_stop(std::unique_lock<std::mutex> &lock) {
     // A thread whose wait timed out while suspended stops on its way back to its code
-    cv.wait(lock, [&] { return parked || status != ThreadStatus::running || vm_suspend_count == 0; });
+    cv.wait(lock, [&] { return parked || off_queue || status != ThreadStatus::running || vm_suspend_count == 0; });
     // A deleted thread has no context, and its TLS is gone
     return vm_suspend_count != 0 && status != ThreadStatus::deleted;
 }

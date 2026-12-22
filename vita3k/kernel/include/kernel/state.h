@@ -24,6 +24,7 @@
 #include <kernel/msgpipe_requests.h>
 #include <kernel/object_store.h>
 #include <kernel/sync_primitives.h>
+#include <kernel/thread/scheduler.h>
 #include <kernel/types.h>
 #include <mem/allocator.h>
 #include <mem/ptr.h>
@@ -196,6 +197,8 @@ struct KernelState {
     KernelObjects kernel_objects;
 
     ThreadStateRefs threads;
+    // Which thread runs on which core
+    Scheduler scheduler;
     void *jni_env;
     void *jni_activity;
 
@@ -265,7 +268,9 @@ struct KernelState {
     // Fills out with random numbers
     void random_numbers(std::span<uint64_t> out);
 
-    bool init(MemState &mem, const CallImportFunc &call_import, bool cpu_opt);
+    // With core_per_thread every thread runs as if it had a core of its own, instead of the scheduler
+    // sharing the Vita's cores out by priority
+    bool init(MemState &mem, const CallImportFunc &call_import, bool cpu_opt, bool core_per_thread);
     void deinit(MemState &mem);
     void load_process_param(MemState &mem, Ptr<uint32_t> ptr);
     // Creates a dormant thread and its memory with these creation arguments, attr without

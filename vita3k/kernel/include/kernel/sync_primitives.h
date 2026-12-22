@@ -141,6 +141,7 @@ protected:
     Event(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUInt64 init_user_data);
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
+    bool wakes_like_interrupt() const override { return true; }
     // Takes the event if wait_pattern matches, or returns SCE_KERNEL_ERROR_EVENT_COND. The lock must be held.
     SceInt32 try_take(SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data);
     // Returns the guest's result of a wait, and gives a wait that a delete or a cancel ended the error
@@ -362,8 +363,9 @@ protected:
 
     // Unlocks the mutex once for a condition variable wait.
     virtual SceInt32 unlock_for_cond(ThreadState &thread) = 0;
-    // Locks the mutex once again after a condition variable wait, without a timeout.
-    virtual SceInt32 lock_for_cond(ThreadState &thread, bool callbacks) = 0;
+    // Locks the mutex once again after a condition variable wait, without a timeout. A ForVM suspend that
+    // stops the thread before it can clears timed_out, since the call then starts over at the lock.
+    virtual SceInt32 lock_for_cond(ThreadState &thread, bool callbacks, bool &timed_out) = 0;
     // Ends the waits on the condition variables of a deleted mutex, each with the lock let go since
     // a condition variable's lock comes first.
     void end_condition_waits(std::unique_lock<std::mutex> &guard);
@@ -428,7 +430,7 @@ private:
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     SceInt32 unlock_for_cond(ThreadState &thread) override;
-    SceInt32 lock_for_cond(ThreadState &thread, bool callbacks) override;
+    SceInt32 lock_for_cond(ThreadState &thread, bool callbacks, bool &timed_out) override;
     // Takes the mutex if it is free or owned by thread, or returns why it can't. The lock must be held.
     SceInt32 try_take(ThreadState &thread, SceInt32 count);
     // Gives a free mutex to the first waiter, if there is one.
@@ -469,7 +471,7 @@ public:
 private:
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     SceInt32 unlock_for_cond(ThreadState &thread) override;
-    SceInt32 lock_for_cond(ThreadState &thread, bool callbacks) override;
+    SceInt32 lock_for_cond(ThreadState &thread, bool callbacks, bool &timed_out) override;
     // Adds count to the owner's lock count in copy, read from the work area, or returns why it can't.
     SceInt32 lock_again(MemState &mem, const SceKernelLwMutexWork &copy, SceInt32 count);
 };
@@ -767,6 +769,8 @@ private:
     // Counts the bytes of the pieces in counted and returns SCE_KERNEL_OK, or the error for a piece
     // that can't be read, a piece with no buffer or pieces past the capacity, with counted up to there
     SceInt32 check_pieces(const MemState &mem, const MsgPipePieces &pieces, SceSize &counted) const;
+    // Its wakes switch inside the call, unlike those of the other events
+    bool wakes_like_interrupt() const override { return false; }
     void waiter_added(ThreadState &thread) override;
     bool queues_behind_head(const ThreadState &thread) const override;
     void wait_ended(ThreadState &thread, SceInt32 result) override;

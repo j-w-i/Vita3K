@@ -80,7 +80,7 @@ void Waitable::end_wait(ThreadState &thread, SceInt32 result) {
     }
     if (queue)
         queue->wait_ended(thread, result);
-    thread.make_ready();
+    thread.make_ready(queue && queue->wakes_like_interrupt());
 }
 
 std::size_t Waitable::wake_all(SceInt32 result) {
@@ -1077,6 +1077,8 @@ void Mutex::end_waits(SceUID, std::unique_lock<std::mutex> &guard) {
     // Freed before the lock is let go, since an ending owner only gives back a mutex that isn't deleted
     const ThreadStateRef freed = clear_owner();
     end_condition_waits(guard);
+    // The delete doesn't switch to the threads its conditions wake
+    ThreadState::keep_core_after_wakes();
     wake_all(SCE_KERNEL_ERROR_WAIT_DELETE);
     // The owner runs at its new priority already, and moves in the queue of another object it may
     // wait on once the lock is let go
@@ -1162,7 +1164,7 @@ SceInt32 Mutex::acquire(ThreadState &thread, SceInt32 count, SceUInt32 *timeout,
     return r;
 }
 
-SceInt32 Mutex::lock_for_cond(ThreadState &thread, bool callbacks) {
+SceInt32 Mutex::lock_for_cond(ThreadState &thread, bool callbacks, bool &timed_out) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
@@ -1180,6 +1182,12 @@ SceInt32 Mutex::lock_for_cond(ThreadState &thread, bool callbacks) {
         if (!owner && first_for(thread.get_priority())) {
             r = try_take(thread, 1);
             break;
+        }
+        if (thread.stop_before_wait(guard)) {
+            timed_out = false;
+            if (deleted)
+                return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
+            continue;
         }
         r = Waitable::wait(guard, thread, type, { .count = 1 }, Deadline::max(), nullptr);
         if (r != SCE_KERNEL_ERROR_NOTIFY_CALLBACK) {
@@ -1407,7 +1415,7 @@ SceInt32 LwMutex::lock(ThreadState &thread, SceInt32 count, SceUInt32 *timeout, 
     }
 }
 
-SceInt32 LwMutex::lock_for_cond(ThreadState &thread, bool callbacks) {
+SceInt32 LwMutex::lock_for_cond(ThreadState &thread, bool callbacks, bool &timed_out) {
     SceKernelLwMutexWork copy;
     const SceInt32 copied = read_work(thread.mem, workarea, copy);
     std::unique_lock<std::mutex> guard(mutex);
@@ -1429,6 +1437,12 @@ SceInt32 LwMutex::lock_for_cond(ThreadState &thread, bool callbacks) {
             return held;
         if (!held)
             return write_count(thread.mem, workarea, 1);
+        if (thread.stop_before_wait(guard)) {
+            timed_out = false;
+            if (deleted)
+                return SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID;
+            continue;
+        }
         const SceInt32 r = Waitable::wait(guard, thread, type, { .count = 1 }, Deadline::max(), nullptr);
         // Only a delete runs the callbacks notified during the wait
         if (r == SCE_KERNEL_ERROR_WAIT_DELETE)
@@ -1684,9 +1698,9 @@ SceInt32 RWLock::cancel(ThreadState &thread, SceUInt32 *num_read_wait_threads, S
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_RW_LOCK_ID;
 
-    const auto is_writer = [](auto &waiter) { return waiter.wait_request().write; };
-    const auto nb_writers = static_cast<SceUInt32>(wake_all_if(is_writer, SCE_KERNEL_ERROR_WAIT_CANCEL));
-    const auto nb_readers = static_cast<SceUInt32>(wake_all(SCE_KERNEL_ERROR_WAIT_CANCEL));
+    // Readers and writers wake in queue order
+    const auto nb_writers = static_cast<SceUInt32>(std::ranges::count_if(waiters, [](const WaitNode &node) { return node.thread.wait_request().write; }));
+    const auto nb_readers = static_cast<SceUInt32>(wake_all(SCE_KERNEL_ERROR_WAIT_CANCEL)) - nb_writers;
 
     // The lock is reset, and only the calling thread may hold it afterwards
     const bool write_locked = flag & SCE_KERNEL_RW_LOCK_CANCEL_WITH_WRITE_LOCK;
@@ -1879,7 +1893,7 @@ SceInt32 Condvar::wait(ThreadState &thread, SceUInt32 *timeout, bool callbacks) 
         r = run_wait_callbacks(guard, thread, callbacks);
         if (r != SCE_KERNEL_OK)
             break;
-        r = Waitable::wait(guard, thread, type, {}, deadline, timeout);
+        r = Waitable::wait(guard, thread, type, { .relocks = true }, deadline, timeout);
         if (r != SCE_KERNEL_ERROR_NOTIFY_CALLBACK) {
             // Only a delete runs the callbacks notified during the wait
             if (r == SCE_KERNEL_ERROR_WAIT_DELETE)
@@ -1891,7 +1905,7 @@ SceInt32 Condvar::wait(ThreadState &thread, SceUInt32 *timeout, bool callbacks) 
     if (r == SCE_KERNEL_ERROR_WAIT_DELETE)
         return lightweight() ? SCE_KERNEL_ERROR_WAIT_DELETE_LW_COND : SCE_KERNEL_ERROR_WAIT_DELETE_COND;
     // A timed out wait still takes the mutex back
-    const bool timed_out = r == SCE_KERNEL_ERROR_WAIT_TIMEOUT;
+    bool timed_out = r == SCE_KERNEL_ERROR_WAIT_TIMEOUT;
     if (r != SCE_KERNEL_OK && !timed_out)
         return r;
     // A condition variable deleted after the signal or the timeout ends the wait without the mutex
@@ -1901,7 +1915,7 @@ SceInt32 Condvar::wait(ThreadState &thread, SceUInt32 *timeout, bool callbacks) 
     guard.unlock();
     // Taking the mutex back is still part of the condition variable wait, a wait on the mutex with no
     // timeout that leaves the time left as it was at the signal
-    const SceInt32 result = associated_mutex->lock_for_cond(thread, callbacks);
+    const SceInt32 result = associated_mutex->lock_for_cond(thread, callbacks, timed_out);
     if (timed_out && result == SCE_KERNEL_OK)
         return SCE_KERNEL_ERROR_WAIT_TIMEOUT;
     // A mutex deleted during the relock gives the mutex delete error, one deleted before it the

@@ -93,6 +93,8 @@ protected:
     virtual void waiter_added(ThreadState &thread) {}
     // Returns whether thread queues behind the head whatever its priority.
     virtual bool queues_behind_head(const ThreadState &thread) const { return false; }
+    // Whether a thread its wake takes the core from counts that as an interrupt preemption
+    virtual bool wakes_like_interrupt() const { return false; }
     // Runs after thread left the queue with result, whether woken or leaving on its own.
     virtual void wait_ended(ThreadState &thread, SceInt32 result) {}
     // Wakes the waiters that can now get what they wait for, in queue order.
