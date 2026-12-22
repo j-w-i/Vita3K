@@ -22,6 +22,9 @@
 #include <touch/touch.h>
 #include <util/tracy.h>
 
+#include <cstring>
+#include <utility>
+
 TRACY_MODULE_NAME(SceTouch);
 
 template <>
@@ -91,6 +94,8 @@ EXPORT(int, sceTouchGetPanelInfo, SceUInt32 port, SceTouchPanelInfo *pPanelInfo)
     if (pPanelInfo == nullptr) {
         return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
     }
+
+    memset(pPanelInfo, 0, sizeof(*pPanelInfo));
 
     // Active Area
     pPanelInfo->minAaX = 0;
@@ -184,37 +189,19 @@ EXPORT(int, sceTouchGetSamplingStateExt) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceTouchPeek, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs) {
+EXPORT(int, sceTouchPeek, SceUInt32 port, Ptr<SceTouchData> pData, SceUInt32 nBufs) {
     TRACY_FUNC(sceTouchPeek, port, pData, nBufs);
-    if (port >= SCE_TOUCH_PORT_MAX_NUM) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-    if (pData == nullptr) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-    if (nBufs > MAX_TOUCH_BUFFER_SAVED) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-
-    return touch_get(thread_id, emuenv, port, pData, nBufs, true);
+    const int result = touch_get(thread_id, emuenv, port, pData, nBufs, true);
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(int, sceTouchPeek2, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs) {
+EXPORT(int, sceTouchPeek2, SceUInt32 port, Ptr<SceTouchData> pData, SceUInt32 nBufs) {
     TRACY_FUNC(sceTouchPeek2, port, pData, nBufs);
-    if (port >= SCE_TOUCH_PORT_MAX_NUM) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-    if (pData == nullptr) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-    if (nBufs > MAX_TOUCH_BUFFER_SAVED) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-
-    return touch_get(thread_id, emuenv, port, pData, nBufs, true);
+    const int result = touch_get(thread_id, emuenv, port, pData, nBufs, true);
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(int, sceTouchPeekRegion, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs, int region) {
+EXPORT(int, sceTouchPeekRegion, SceUInt32 port, Ptr<SceTouchData> pData, SceUInt32 nBufs, int region) {
     TRACY_FUNC(sceTouchPeekRegion, port, pData, nBufs, region);
     if (region > 0xFF) {
         return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
@@ -228,34 +215,16 @@ EXPORT(int, sceTouchPeekRegionExt) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceTouchRead, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs) {
+EXPORT(int, sceTouchRead, SceUInt32 port, Ptr<SceTouchData> pData, SceUInt32 nBufs) {
     TRACY_FUNC(sceTouchRead, port, pData, nBufs);
-    if (port >= SCE_TOUCH_PORT_MAX_NUM) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-    if (pData == nullptr) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-    if (nBufs > MAX_TOUCH_BUFFER_SAVED) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-
-    return touch_get(thread_id, emuenv, port, pData, nBufs, false);
+    const int result = touch_get(thread_id, emuenv, port, pData, nBufs, false);
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(int, sceTouchRead2, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs) {
+EXPORT(int, sceTouchRead2, SceUInt32 port, Ptr<SceTouchData> pData, SceUInt32 nBufs) {
     TRACY_FUNC(sceTouchRead2, port, pData, nBufs);
-    if (port >= SCE_TOUCH_PORT_MAX_NUM) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-    if (pData == nullptr) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-    if (nBufs > MAX_TOUCH_BUFFER_SAVED) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-
-    return touch_get(thread_id, emuenv, port, pData, nBufs, false);
+    const int result = touch_get(thread_id, emuenv, port, pData, nBufs, false);
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
 EXPORT(int, sceTouchReadRegion) {
@@ -291,8 +260,7 @@ EXPORT(int, sceTouchSetSamplingState, SceUInt32 port, SceTouchSamplingState stat
     if (state != SCE_TOUCH_SAMPLING_STATE_STOP && state != SCE_TOUCH_SAMPLING_STATE_START) {
         return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
     }
-    emuenv.touch.touch_mode[port] = state;
-    return SCE_TOUCH_OK;
+    return std::exchange(emuenv.touch.touch_mode[port], state);
 }
 
 EXPORT(int, sceTouchSetSamplingStateExt) {

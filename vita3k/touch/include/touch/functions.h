@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mem/ptr.h>
 #include <touch/touch.h>
 
 #include <vector>
@@ -15,7 +16,7 @@ void pinch_move(TouchState &state, float velocity);
 void pinch_automove(TouchState &state, float velocity);
 int handle_touch_event(TouchState &state, SDL_TouchFingerEvent &finger);
 int toggle_touchscreen(TouchState &state);
-int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port, SceTouchData *pData, SceUInt32 count, bool is_peek);
+int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port, Ptr<SceTouchData> data, SceUInt32 count, bool is_peek);
 void touch_set_force_mode(TouchState &state, int port, bool mode);
 #ifdef __ANDROID__
 void set_rear_touchscreen(TouchState &state, bool is_back);

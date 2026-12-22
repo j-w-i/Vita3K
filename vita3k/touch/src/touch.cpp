@@ -223,8 +223,8 @@ void touch_vsync_update(EmuEnvState &emuenv) {
     float stick_x = 0.f, stick_y = 0.f;
     bool stick_rear = false;
     const bool stick_pressed = update_stick_cursor(emuenv, stick_x, stick_y, stick_rear);
-    std::chrono::time_point<std::chrono::steady_clock> ts = std::chrono::steady_clock::now();
-    uint64_t timestamp = std::chrono::duration_cast<std::chrono::microseconds>(ts.time_since_epoch()).count();
+    // The samples have the process time they are taken at
+    const uint64_t timestamp = emuenv.kernel.process_time();
 
     // disable mouse support on android because the touchscreen is considered as a mouse, and this creates a mess
 #ifdef __ANDROID__
@@ -464,20 +464,20 @@ int toggle_touchscreen(TouchState &state) {
     return 0;
 }
 
-int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port, SceTouchData *pData, SceUInt32 nBufs, bool is_peek) {
-    memset(pData, 0, sizeof(SceTouchData) * nBufs);
-    // vitasdk says sceTouchGet/Peek should return 1 thru nBufs or < 0 on error
-    if (emuenv.drop_inputs || emuenv.ctrl.overlay_input_intercepted.load(std::memory_order_relaxed))
-        return 1;
+int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port, Ptr<SceTouchData> data, SceUInt32 nBufs, bool is_peek) {
+    if (port >= SCE_TOUCH_PORT_MAX_NUM || !data || nBufs == 0 || nBufs > MAX_TOUCH_BUFFER_SAVED)
+        return SCE_TOUCH_ERROR_INVALID_ARG;
+    if (!is_writable_addr_len(emuenv.mem, data.address(), nBufs * sizeof(SceTouchData)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    auto *pData = data.get(emuenv.mem);
 
+    // A panel whose sampling is stopped reports no touch, but still gives the samples
+    const bool drop_reports = !emuenv.touch.touch_mode[port] || emuenv.drop_inputs || emuenv.ctrl.overlay_input_intercepted.load(std::memory_order_relaxed);
     const int port_idx = static_cast<int>(port);
 
     int nb_returned_data = 1;
     if (is_peek) {
-        if (emuenv.touch.touch_mode[port])
-            nb_returned_data = nBufs;
-        else
-            nb_returned_data = 1;
+        nb_returned_data = nBufs;
     } else {
         const uint64_t current_vcount = emuenv.display.vblank_count.load();
         if (current_vcount <= emuenv.touch.last_vcount[port_idx]) {
@@ -505,6 +505,10 @@ int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port
     }
     for (int32_t i = 0; i < nb_returned_data; i++) {
         pData[i] = emuenv.touch.touch_buffers[corr_buffer_idx][port_idx];
+        if (drop_reports) {
+            pData[i].reportNum = 0;
+            std::ranges::fill(pData[i].report, SceTouchReport{});
+        }
         if (emuenv.touch.force_touch_enabled[port_idx]) {
             for (int32_t j = 0; j < pData[i].reportNum; j++) {
                 pData[i].report[j].force = 128;
