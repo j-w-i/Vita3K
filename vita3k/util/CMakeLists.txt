@@ -30,6 +30,7 @@ target_compile_definitions(util PRIVATE $<$<CONFIG:Debug,RelWithDebInfo>:TRACY_E
 if(NOT ANDROID)
 	add_executable(
 		util-tests
+		tests/guest_mspace_tests.cpp
 		tests/intrusive_list_tests.cpp
 	)
 

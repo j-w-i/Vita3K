@@ -18,10 +18,9 @@
 #include <module/module.h>
 
 #include <kernel/state.h>
+#include <module/format.h>
 #include <util/log.h>
 #include <util/tracy.h>
-
-#include <v3kprintf.h>
 
 TRACY_MODULE_NAME(SceSysclibForDriver);
 
@@ -173,7 +172,7 @@ EXPORT(int, ksnprintf, char *s, size_t n, const char *format, module::vargs args
     TRACY_FUNC(ksnprintf, s, n, format);
 
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
-    return utils::snprintf(s, n, format, *(thread->cpu), emuenv.mem, args);
+    return module::format_to_buffer(s, n, format, *(thread->cpu), emuenv.mem, args);
 }
 
 EXPORT(int, kstrchr) {

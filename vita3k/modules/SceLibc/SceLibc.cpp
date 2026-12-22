@@ -17,6 +17,7 @@
 
 #include "SceLibc.h"
 
+#include <module/format.h>
 #include <module/module.h>
 
 #include <io/functions.h>
@@ -27,7 +28,6 @@
 #include <util/tracy.h>
 
 #include <dlmalloc.h>
-#include <v3kprintf.h>
 
 #include <atomic>
 #include <cstdio>
@@ -1022,7 +1022,7 @@ EXPORT(int, printf, const char *format, module::vargs args) {
         return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     }
 
-    const int result = utils::snprintf(buffer.data(), buffer.size(), format, *(thread->cpu), emuenv.mem, args);
+    const int result = module::format_to_buffer(buffer.data(), buffer.size(), format, *(thread->cpu), emuenv.mem, args);
 
     if (!result) {
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
@@ -1178,7 +1178,7 @@ EXPORT(int, snprintf, char *s, size_t n, const char *format, module::vargs args)
     TRACY_FUNC(snprintf, s, n, format);
 
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
-    return utils::snprintf(s, n, format, *(thread->cpu), emuenv.mem, args);
+    return module::format_to_buffer(s, n, format, *(thread->cpu), emuenv.mem, args);
 }
 
 EXPORT(int, snprintf_s) {
@@ -1200,7 +1200,7 @@ EXPORT(int, sprintf, char *s, const char *format, module::vargs args) {
         return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     }
 
-    const int result = utils::sprintf(s, format, *(thread->cpu), emuenv.mem, args);
+    const int result = module::format_to_buffer(s, SIZE_MAX, format, *(thread->cpu), emuenv.mem, args);
 
     if (result < 0) {
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;

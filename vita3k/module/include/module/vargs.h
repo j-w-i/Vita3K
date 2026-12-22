@@ -21,6 +21,8 @@
 #include "lay_out_args.h"
 #include "read_arg.h"
 
+#include <util/align.h>
+
 namespace module {
 class vargs {
     Address currentVaList;
@@ -49,8 +51,10 @@ public:
 
             return read<T>(cpu, currentLayout, mem);
         } else {
+            // A 64 bit argument is 8 byte aligned in a va_list
+            currentVaList = align(currentVaList, sizeof(T) == 8 ? 8 : 4);
             const auto out = *Ptr<T>(currentVaList).get(mem);
-            currentVaList += sizeof(T);
+            currentVaList += align(sizeof(T), 4);
             return out;
         }
     }

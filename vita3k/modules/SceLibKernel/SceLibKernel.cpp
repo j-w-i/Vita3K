@@ -16,8 +16,8 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "SceLibKernel.h"
+#include <module/format.h>
 #include <modules/module_parent.h>
-#include <v3kprintf.h>
 
 #include <../SceIofilemgr/SceIofilemgr.h>
 #include <../SceIofilemgr/io_calls.h>
@@ -25,7 +25,6 @@
 #include <../SceKernelThreadMgr/SceThreadmgr.h>
 
 #include <cpu/state.h>
-#include <dlmalloc.h>
 #include <io/functions.h>
 #include <kernel/state.h>
 #include <kernel/sync_primitives.h>
@@ -36,6 +35,7 @@
 #include <io/types.h>
 #include <kernel/types.h>
 #include <mem/functions.h>
+#include <util/guest_mspace.h>
 #include <util/log.h>
 #include <util/tracy.h>
 
@@ -140,9 +140,7 @@ static void write_output(DescriptorOutput &output, SceSize size) {
         write_file(output.fd, output.data.data(), size, output.io, output.export_name);
 }
 
-// A full buffer is written when the next character comes, so the NUL the formatter puts last is never written
-static void put_output(char character, void *buffer, size_t, size_t) {
-    DescriptorOutput &output = *static_cast<DescriptorOutput *>(buffer);
+static void put_output(DescriptorOutput &output, char character) {
     if (output.count == output.data.size()) {
         write_output(output, output.count);
         output.count = 0;
@@ -154,10 +152,10 @@ static void put_output(char character, void *buffer, size_t, size_t) {
 static int print_to_descriptor(EmuEnvState &emuenv, SceUID thread_id, const char *export_name, SceUID fd, const char *fmt, module::vargs &args) {
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
     DescriptorOutput output{ emuenv.io, fd, export_name, 0, {} };
-    const int result = utils::_vsnprintf(put_output, reinterpret_cast<char *>(&output), SIZE_MAX, fmt, *thread->cpu, emuenv.mem, args);
-    // The last buffered character is the NUL
-    if (output.count > 1)
-        write_output(output, output.count - 1);
+    module::GuestFormatArgs guest_args{ *thread->cpu, emuenv.mem, args };
+    const int result = module::format_text(fmt, guest_args, [&output](char character) { put_output(output, character); });
+    if (output.count > 0)
+        write_output(output, output.count);
     return result;
 }
 
@@ -304,86 +302,149 @@ EXPORT(int, sceClibMemsetChk) {
     return UNIMPLEMENTED();
 }
 
+// The calls on every space take turns, as no call lasts long
+static std::mutex mspace_mutex;
+
+// The space at an address, with its whole memory checked, or an empty optional for none
+static std::optional<GuestMspace> get_mspace(const MemState &mem, Ptr<void> space, const char *export_name) {
+    const Address address = space.address();
+    if (address && address % GuestMspace::ALIGNMENT == 0 && is_writable_addr_len(mem, address, GuestMspace::OVERHEAD)) {
+        GuestMspace mspace(space.cast<uint8_t>().get(mem), address);
+        if (mspace.valid() && is_writable_addr_len(mem, address, mspace.stats().capacity))
+            return mspace;
+    }
+    LOG_ERROR("{}: there is no memory space at {}", export_name, log_hex(address));
+    return std::nullopt;
+}
+
+// The address of an allocation in a space, which has the offset 0 when there was no room
+static Ptr<void> mspace_address(const GuestMspace &mspace, Ptr<void> space, uint32_t offset, const char *export_name) {
+    if (mspace.corrupted())
+        LOG_ERROR("{}: the memory space at {} was overwritten", export_name, log_hex(space.address()));
+    return offset ? Ptr<void>(space.address() + offset) : Ptr<void>();
+}
+
 EXPORT(Ptr<void>, sceClibMspaceCalloc, Ptr<void> space, uint32_t elements, uint32_t size) {
     TRACY_FUNC(sceClibMspaceCalloc, space, elements, size);
-    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
-
-    void *address = mspace_calloc(space.get(emuenv.mem), elements, size);
-    return Ptr<void>(address, emuenv.mem);
+    const uint64_t total = static_cast<uint64_t>(elements) * size;
+    if (total > UINT32_MAX)
+        return Ptr<void>();
+    const std::lock_guard<std::mutex> guard(mspace_mutex);
+    auto mspace = get_mspace(emuenv.mem, space, export_name);
+    if (!mspace)
+        return Ptr<void>();
+    const uint32_t offset = mspace->malloc(static_cast<uint32_t>(total));
+    const Ptr<void> address = mspace_address(*mspace, space, offset, export_name);
+    if (address)
+        memset(address.get(emuenv.mem), 0, total);
+    return address;
 }
 
 EXPORT(Ptr<void>, sceClibMspaceCreate, Ptr<void> base, uint32_t capacity) {
     TRACY_FUNC(sceClibMspaceCreate, base, capacity);
-    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
-
-    mspace space = create_mspace_with_base(base.get(emuenv.mem), capacity, 0);
-    return Ptr<void>(space, emuenv.mem);
+    if (!base || capacity < GuestMspace::ALIGNMENT)
+        return Ptr<void>();
+    // The space starts and ends at a multiple of the alignment
+    const Address start = align(base.address(), GuestMspace::ALIGNMENT);
+    const uint32_t size = align_down(capacity - (start - base.address()), GuestMspace::ALIGNMENT);
+    if (!is_writable_addr_len(emuenv.mem, start, size)) {
+        LOG_ERROR("{}: no memory for {} bytes at {}", export_name, size, log_hex(start));
+        return Ptr<void>();
+    }
+    const std::lock_guard<std::mutex> guard(mspace_mutex);
+    const Ptr<void> space(start);
+    return GuestMspace::create(space.cast<uint8_t>().get(emuenv.mem), size) ? space : Ptr<void>();
 }
 
-EXPORT(uint32_t, sceClibMspaceDestroy, Ptr<void> space) {
+EXPORT(void, sceClibMspaceDestroy, Ptr<void> space) {
     TRACY_FUNC(sceClibMspaceDestroy, space);
-    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
-
-    return static_cast<uint32_t>(destroy_mspace(space.get(emuenv.mem)));
+    const std::lock_guard<std::mutex> guard(mspace_mutex);
+    if (auto mspace = get_mspace(emuenv.mem, space, export_name))
+        mspace->destroy();
 }
 
 EXPORT(void, sceClibMspaceFree, Ptr<void> space, Ptr<void> address) {
     TRACY_FUNC(sceClibMspaceFree, space, address);
-    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
-
-    mspace_free(space.get(emuenv.mem), address.get(emuenv.mem));
+    if (!address)
+        return;
+    const std::lock_guard<std::mutex> guard(mspace_mutex);
+    auto mspace = get_mspace(emuenv.mem, space, export_name);
+    if (mspace && !mspace->free(address.address() - space.address()))
+        LOG_ERROR("{}: {} is no allocation of the memory space at {}", export_name, log_hex(address.address()), log_hex(space.address()));
 }
 
-EXPORT(int, sceClibMspaceIsHeapEmpty) {
-    TRACY_FUNC(sceClibMspaceIsHeapEmpty);
-    return UNIMPLEMENTED();
+EXPORT(SceBool, sceClibMspaceIsHeapEmpty, Ptr<void> space) {
+    TRACY_FUNC(sceClibMspaceIsHeapEmpty, space);
+    const std::lock_guard<std::mutex> guard(mspace_mutex);
+    const auto mspace = get_mspace(emuenv.mem, space, export_name);
+    return mspace && mspace->empty();
 }
 
 EXPORT(Ptr<void>, sceClibMspaceMalloc, Ptr<void> space, uint32_t size) {
     TRACY_FUNC(sceClibMspaceMalloc, space, size);
-    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
-
-    void *address = mspace_malloc(space.get(emuenv.mem), size);
-    return Ptr<void>(address, emuenv.mem);
+    const std::lock_guard<std::mutex> guard(mspace_mutex);
+    auto mspace = get_mspace(emuenv.mem, space, export_name);
+    if (!mspace)
+        return Ptr<void>();
+    const uint32_t offset = mspace->malloc(size);
+    return mspace_address(*mspace, space, offset, export_name);
 }
 
-EXPORT(int, sceClibMspaceMallocStats) {
-    TRACY_FUNC(sceClibMspaceMallocStats);
-    return UNIMPLEMENTED();
+static void give_mspace_stats(EmuEnvState &emuenv, const char *export_name, Ptr<void> space, Ptr<GuestMspace::Stats> stats) {
+    const std::lock_guard<std::mutex> guard(mspace_mutex);
+    const auto mspace = get_mspace(emuenv.mem, space, export_name);
+    if (!mspace)
+        return;
+    const GuestMspace::Stats result = mspace->stats();
+    if (!copy_to_guest(emuenv.mem, stats.address(), &result, sizeof(result)))
+        LOG_ERROR("{}: can't write the stats to {}", export_name, log_hex(stats.address()));
 }
 
-EXPORT(int, sceClibMspaceMallocStatsFast) {
-    TRACY_FUNC(sceClibMspaceMallocStatsFast);
-    return UNIMPLEMENTED();
+EXPORT(void, sceClibMspaceMallocStats, Ptr<void> space, Ptr<GuestMspace::Stats> stats) {
+    TRACY_FUNC(sceClibMspaceMallocStats, space, stats);
+    give_mspace_stats(emuenv, export_name, space, stats);
+}
+
+EXPORT(void, sceClibMspaceMallocStatsFast, Ptr<void> space, Ptr<GuestMspace::Stats> stats) {
+    TRACY_FUNC(sceClibMspaceMallocStatsFast, space, stats);
+    give_mspace_stats(emuenv, export_name, space, stats);
 }
 
 EXPORT(SceSize, sceClibMspaceMallocUsableSize, Ptr<void> pointer) {
     TRACY_FUNC(sceClibMspaceMallocUsableSize, pointer);
-    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
-    if (!pointer)
+    if (!pointer || !is_valid_addr_len(emuenv.mem, pointer.address() - 4, 4))
         return 0;
-    return static_cast<SceSize>(mspace_usable_size(pointer.get(emuenv.mem)));
+    const std::lock_guard<std::mutex> guard(mspace_mutex);
+    return GuestMspace::usable_size(pointer.cast<uint8_t>().get(emuenv.mem));
 }
 
 EXPORT(Ptr<void>, sceClibMspaceMemalign, Ptr<void> space, uint32_t alignment, uint32_t size) {
     TRACY_FUNC(sceClibMspaceMemalign, space, alignment, size);
-    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    const std::lock_guard<std::mutex> guard(mspace_mutex);
+    auto mspace = get_mspace(emuenv.mem, space, export_name);
+    if (!mspace)
+        return Ptr<void>();
+    const uint32_t offset = mspace->memalign(alignment, size);
+    return mspace_address(*mspace, space, offset, export_name);
+}
 
-    void *address = mspace_memalign(space.get(emuenv.mem), alignment, size);
-    return Ptr<void>(address, emuenv.mem);
+static Ptr<void> realloc_in_mspace(EmuEnvState &emuenv, const char *export_name, Ptr<void> space, Ptr<void> address, uint32_t size, uint32_t alignment) {
+    const std::lock_guard<std::mutex> guard(mspace_mutex);
+    auto mspace = get_mspace(emuenv.mem, space, export_name);
+    if (!mspace)
+        return Ptr<void>();
+    const uint32_t offset = mspace->realloc(address ? address.address() - space.address() : 0, size, alignment);
+    return mspace_address(*mspace, space, offset, export_name);
 }
 
 EXPORT(Ptr<void>, sceClibMspaceRealloc, Ptr<void> space, Ptr<void> address, uint32_t size) {
     TRACY_FUNC(sceClibMspaceRealloc, space, address, size);
-    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
-
-    void *new_address = mspace_realloc(space.get(emuenv.mem), address.get(emuenv.mem), size);
-    return Ptr<void>(new_address, emuenv.mem);
+    return realloc_in_mspace(emuenv, export_name, space, address, size, 0);
 }
 
-EXPORT(int, sceClibMspaceReallocalign) {
-    TRACY_FUNC(sceClibMspaceReallocalign);
-    return UNIMPLEMENTED();
+EXPORT(Ptr<void>, sceClibMspaceReallocalign, Ptr<void> space, Ptr<void> address, uint32_t size, uint32_t alignment) {
+    TRACY_FUNC(sceClibMspaceReallocalign, space, address, size, alignment);
+    return realloc_in_mspace(emuenv, export_name, space, address, size, alignment);
 }
 
 EXPORT(int, sceClibPrintf, const char *fmt, module::vargs args) {
@@ -396,7 +457,7 @@ EXPORT(int, sceClibPrintf, const char *fmt, module::vargs args) {
         return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     }
 
-    const int result = utils::snprintf(buffer.data(), buffer.size(), fmt, *(thread->cpu), emuenv.mem, args);
+    const int result = module::format_to_buffer(buffer.data(), buffer.size(), fmt, *(thread->cpu), emuenv.mem, args);
 
     if (!result) {
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
@@ -415,7 +476,7 @@ EXPORT(int, sceClibSnprintf, char *dst, SceSize dst_max_size, const char *fmt, m
         return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     }
 
-    const int result = utils::snprintf(dst, dst_max_size, fmt, *(thread->cpu), emuenv.mem, args);
+    const int result = module::format_to_buffer(dst, dst_max_size, fmt, *(thread->cpu), emuenv.mem, args);
 
     // An empty result is no error, the Vita returns its length of 0
     if (result < 0) {
@@ -569,7 +630,7 @@ EXPORT(int, sceClibVprintf, const char *fmt, module::vargs args) {
     }
     constexpr int dst_max_size = 1024;
     char dst[dst_max_size];
-    int result = utils::snprintf(dst, dst_max_size, fmt, *(thread->cpu), emuenv.mem, args);
+    int result = module::format_to_buffer(dst, dst_max_size, fmt, *(thread->cpu), emuenv.mem, args);
     if (!result) {
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     }
@@ -589,7 +650,7 @@ EXPORT(int, sceClibVsnprintf, char *dst, SceSize dst_max_size, const char *fmt, 
         return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     }
 
-    const int result = utils::snprintf(dst, dst_max_size, fmt, *(thread->cpu), emuenv.mem, args);
+    const int result = module::format_to_buffer(dst, dst_max_size, fmt, *(thread->cpu), emuenv.mem, args);
 
     // Same as sceClibSnprintf: an empty result is no error, return the length
     if (result < 0) {

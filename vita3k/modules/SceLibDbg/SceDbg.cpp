@@ -18,8 +18,8 @@
 #include <module/module.h>
 
 #include <kernel/state.h>
+#include <module/format.h>
 #include <util/lock_and_find.h>
-#include <v3kprintf.h>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceDbg);
@@ -35,7 +35,7 @@ EXPORT(int, sceDbgAssertionHandler, const char *filename, int line, bool do_stop
     std::vector<char> buffer(KiB(1));
 
     const char *main_message = messages.next<Ptr<const char>>(*(thread->cpu), emuenv.mem).get(emuenv.mem);
-    const int result = utils::snprintf(buffer.data(), buffer.size(), main_message, *(thread->cpu), emuenv.mem, messages);
+    const int result = module::format_to_buffer(buffer.data(), buffer.size(), main_message, *(thread->cpu), emuenv.mem, messages);
 
     LOG_INFO("file {}, line {}, {}", filename, line, buffer.data());
 
@@ -70,7 +70,7 @@ EXPORT(int, sceDbgLoggingHandler, const char *pFile, int line, int severity, con
     std::vector<char> buffer(KiB(1));
 
     const char *main_message = messages.next<Ptr<const char>>(*(thread->cpu), emuenv.mem).get(emuenv.mem);
-    const int result = utils::snprintf(buffer.data(), buffer.size(), main_message, *(thread->cpu), emuenv.mem, messages);
+    const int result = module::format_to_buffer(buffer.data(), buffer.size(), main_message, *(thread->cpu), emuenv.mem, messages);
 
     if (result) {
         output += fmt::format(" {}", buffer.data());
