@@ -20,6 +20,7 @@
 #include <io/async.h>
 #include <io/filesystem.h>
 #include <io/host_names.h>
+#include <io/overlay.h>
 #include <io/types.h>
 #include <io/util.h>
 
@@ -171,10 +172,7 @@ struct IOState {
     HostNames host_names;
     bool case_isens_find_enabled = false;
 
-    std::mutex overlay_mutex;
-    SceUID next_overlay_id = 1;
-    // overlay in the order they should be applied
-    std::vector<FiosOverlay> overlays;
+    FiosOverlays overlays;
 
     // Taken by every write and truncate, so an APPEND write goes to the end the other descriptors left
     mutable std::mutex write_mutex;

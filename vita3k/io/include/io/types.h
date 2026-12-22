@@ -198,24 +198,20 @@ enum SceFiosOverlayLimits {
     SCE_FIOS_OVERLAY_POINT_MAX = 292
 };
 
+// The first order of the overlays of the system, which a thread can't turn off
+constexpr uint8_t SCE_FIOS_OVERLAY_ORDER_SYSTEM = 0x80;
+
 struct SceFiosProcessOverlay {
     SceFiosOverlayType type;
     uint8_t order;
-    int16_t src_size;
-    int16_t dst_size;
+    uint16_t dst_length;
+    uint16_t src_length;
+    uint16_t reserved;
     SceUID process_id;
-    uint32_t reserved;
+    SceUID id;
     char dst[SCE_FIOS_OVERLAY_POINT_MAX];
     char src[SCE_FIOS_OVERLAY_POINT_MAX];
 };
 
 static_assert(offsetof(SceFiosProcessOverlay, src) == 308);
-
-struct FiosOverlay {
-    SceUID id;
-    SceFiosOverlayType type;
-    uint8_t order;
-    SceUID process_id;
-    std::string dst;
-    std::string src;
-};
+static_assert(sizeof(SceFiosProcessOverlay) == 0x258);

@@ -28,6 +28,7 @@
 #include <mem/util.h>
 #include <util/fs.h>
 
+#include <optional>
 #include <string>
 
 struct MemState;
@@ -112,7 +113,8 @@ int set_thread_priority(IOState &io, SceUID thread_id, int priority, const char 
 
 // Checks the form and the device of a guest path without looking the entry up, gives 0 or the error
 int check_path_form(const char *path, const char *export_name);
-
-// SceFios functions
-SceUID create_overlay(IOState &io, SceFiosProcessOverlay *fios_overlay);
-std::string resolve_path(IOState &io, const char *input, const SceUInt32 min_order = 0, const SceUInt32 max_order = 0x7F);
+// Takes a guest path through the FIOS overlays that are on for a thread, for a call that changes the
+// entry or only reads it. A path that no overlay changes stays as given.
+std::string resolve_overlays(IOState &io, const std::string &path, bool write, SceUID thread_id, const fs::path &vita_fs_path);
+// The entry a guest path names as an overlay sees it
+std::optional<FiosOverlays::Entry> find_overlay_entry(IOState &io, const std::string &path, const fs::path &vita_fs_path);

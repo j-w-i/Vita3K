@@ -15,63 +15,62 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include "fios_overlay.h"
+
+#include <io/state.h>
+#include <kernel/sync_primitives.h>
 #include <module/module.h>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceFios2Kernel);
 
-struct sceFiosKernelOverlayResolveWithRangeSync02_opt {
-    Ptr<char> out_path;
-    SceSize max_path;
-    SceUInt8 min_order;
-    SceUInt8 max_order;
-    SceUInt8 reserved0[2];
-    SceUInt32 reserved1;
-    SceSize out_path_buffer_size;
-    SceUInt32 reserved2[2];
-};
-static_assert(sizeof(sceFiosKernelOverlayResolveWithRangeSync02_opt) == 0x1C);
-
-EXPORT(int, sceFiosKernelOverlayAddForProcess02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayAddForProcess02, const SceUID pid, Ptr<const SceFiosProcessOverlay> overlay, Ptr<SceUID> out_id) {
+    TRACY_FUNC(sceFiosKernelOverlayAddForProcess02, pid, overlay, out_id);
+    return fios_overlay_add(emuenv, pid, overlay, out_id, export_name);
 }
 
-EXPORT(int, sceFiosKernelOverlayGetInfoForProcess02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayGetInfoForProcess02, const SceUID pid, const SceUID id, Ptr<SceFiosProcessOverlay> out) {
+    TRACY_FUNC(sceFiosKernelOverlayGetInfoForProcess02, pid, id, out);
+    return fios_overlay_get_info(emuenv, pid, id, out, export_name);
 }
 
-EXPORT(int, sceFiosKernelOverlayGetList02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayGetList02, const SceUID pid, const SceUInt32 min_order, const SceUInt32 max_order, Ptr<const SceFiosGetListArgs> args) {
+    TRACY_FUNC(sceFiosKernelOverlayGetList02, pid, min_order, max_order, args);
+    return fios_overlay_get_list(emuenv, pid, min_order, max_order, args, export_name);
 }
 
-EXPORT(int, sceFiosKernelOverlayGetRecommendedScheduler02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayGetRecommendedScheduler02, const int scheduler_count, Ptr<const char> path) {
+    TRACY_FUNC(sceFiosKernelOverlayGetRecommendedScheduler02, scheduler_count, path);
+    return fios_recommended_scheduler(emuenv, scheduler_count, path);
 }
 
-EXPORT(int, sceFiosKernelOverlayModifyForProcess02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayModifyForProcess02, const SceUID pid, const SceUID id, Ptr<const SceFiosProcessOverlay> overlay) {
+    TRACY_FUNC(sceFiosKernelOverlayModifyForProcess02, pid, id, overlay);
+    return fios_overlay_modify(emuenv, pid, id, overlay, export_name);
 }
 
-EXPORT(int, sceFiosKernelOverlayRemoveForProcess02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayRemoveForProcess02, const SceUID pid, const SceUID id) {
+    TRACY_FUNC(sceFiosKernelOverlayRemoveForProcess02, pid, id);
+    return fios_overlay_remove(emuenv, pid, id, export_name);
 }
 
-EXPORT(int, sceFiosKernelOverlayResolveSync02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayResolveSync02, const SceUID pid, const int write, Ptr<const char> in_path, Ptr<const SceFiosResolveSyncArgs> args) {
+    TRACY_FUNC(sceFiosKernelOverlayResolveSync02, pid, write, in_path, args);
+    return fios_overlay_resolve(emuenv, thread_id, pid, write, in_path, args, export_name);
 }
 
-EXPORT(int, sceFiosKernelOverlayResolveWithRangeSync02, SceUID pid, int resolveFlag, const char *pInPath, sceFiosKernelOverlayResolveWithRangeSync02_opt *opt) {
-    TRACY_FUNC(sceFiosKernelOverlayResolveWithRangeSync02, pid, resolveFlag, pInPath, opt);
-    STUBBED("Using strncpy");
-    strncpy(opt->out_path.get(emuenv.mem), pInPath, opt->max_path);
-
-    return 0;
+EXPORT(int, sceFiosKernelOverlayResolveWithRangeSync02, const SceUID pid, const int write, Ptr<const char> in_path, Ptr<const SceFiosResolveWithRangeSyncArgs> args) {
+    TRACY_FUNC(sceFiosKernelOverlayResolveWithRangeSync02, pid, write, in_path, args);
+    return fios_overlay_resolve(emuenv, thread_id, pid, write, in_path, args, export_name);
 }
 
 EXPORT(int, sceFiosKernelOverlayThreadIsDisabled02) {
-    return UNIMPLEMENTED();
+    TRACY_FUNC(sceFiosKernelOverlayThreadIsDisabled02);
+    return emuenv.io.overlays.is_thread_disabled(thread_id);
 }
 
-EXPORT(int, sceFiosKernelOverlayThreadSetDisabled02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayThreadSetDisabled02, const int disabled) {
+    TRACY_FUNC(sceFiosKernelOverlayThreadSetDisabled02, disabled);
+    emuenv.io.overlays.set_thread_disabled(thread_id, disabled != 0);
+    return 0;
 }

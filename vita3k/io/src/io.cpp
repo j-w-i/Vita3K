@@ -168,12 +168,7 @@ void io_deinit(IOState &io) {
     io.app_path.clear();
 
     io.host_names.clear();
-
-    {
-        std::lock_guard<std::mutex> lock(io.overlay_mutex);
-        io.overlays.clear();
-        io.next_overlay_id = 1;
-    }
+    io.overlays.clear();
 }
 
 void init_device_paths(IOState &io) {
@@ -1371,6 +1366,28 @@ int check_path_form(const char *path, const char *export_name) {
     return 0;
 }
 
+std::optional<FiosOverlays::Entry> find_overlay_entry(IOState &io, const std::string &path, const fs::path &vita_fs_path) {
+    std::string clean_path;
+    fs::path host_path;
+    HostStat stat;
+    if (find_host_entry(io, path.c_str(), vita_fs_path, clean_path, host_path) != 0 || !stat_host(host_path, stat))
+        return std::nullopt;
+    return FiosOverlays::Entry{ stat.is_directory, stat.modified };
+}
+
+std::string resolve_overlays(IOState &io, const std::string &path, const bool write, const SceUID thread_id, const fs::path &vita_fs_path) {
+    if (io.overlays.empty())
+        return path;
+    const std::string plain = device::normalize_path(skip_spaces(path.c_str()));
+    const int min_order = io.overlays.is_thread_disabled(thread_id) ? SCE_FIOS_OVERLAY_ORDER_SYSTEM : 0;
+    std::string resolved = io.overlays.resolve(plain, write, min_order, std::numeric_limits<uint8_t>::max(),
+        [&](const std::string &entry) { return find_overlay_entry(io, entry, vita_fs_path); });
+    if (resolved == plain)
+        return path;
+    LOG_TRACE_IF(log_file_op, "FIOS overlays take {} to {}", path, resolved);
+    return resolved;
+}
+
 int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &vita_fs_path, const char *export_name, const SceUID fd) {
     assert(statp != nullptr);
 
@@ -2088,62 +2105,4 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
     }
 
     return 0;
-}
-
-static std::string standardize_path(std::string_view path) {
-    // replace app0:... by app0:/...
-    bool start_with_app0 = path.starts_with("app0:");
-    if (start_with_app0 && path.size() >= 6 && path[5] != '/')
-        return "app0:/" + std::string(path.substr(5));
-    else
-        return std::string(path);
-}
-
-SceUID create_overlay(IOState &io, SceFiosProcessOverlay *fios_overlay) {
-    std::lock_guard<std::mutex> lock(io.overlay_mutex);
-
-    FiosOverlay overlay{
-        .id = io.next_overlay_id++,
-        .type = fios_overlay->type,
-        .order = fios_overlay->order,
-        .process_id = fios_overlay->process_id,
-        .dst = standardize_path(fios_overlay->dst),
-        .src = standardize_path(fios_overlay->src)
-    };
-
-    // find location where to put it
-    size_t overlay_index = 0;
-    // lower order first and in case of equality, last one inserted first
-    while (overlay_index < io.overlays.size() && overlay.order < io.overlays[overlay_index].order)
-        overlay_index++;
-    auto res = overlay.id;
-    io.overlays.insert(io.overlays.begin() + overlay_index, std::move(overlay));
-
-    return res;
-}
-
-std::string resolve_path(IOState &io, const char *input, const SceUInt32 min_order, const SceUInt32 max_order) {
-    std::lock_guard<std::mutex> lock(io.overlay_mutex);
-
-    std::string curr_path = input;
-
-    size_t overlay_idx = 0;
-    while (overlay_idx < io.overlays.size() && io.overlays[overlay_idx].order < min_order)
-        overlay_idx++;
-
-    while (overlay_idx < io.overlays.size()) {
-        const FiosOverlay &overlay = io.overlays[overlay_idx];
-        overlay_idx++;
-
-        if (overlay.order > max_order)
-            break;
-
-        if (!curr_path.starts_with(overlay.dst))
-            continue;
-
-        // replace dst with src
-        curr_path = overlay.src + curr_path.substr(overlay.dst.size());
-    }
-
-    return curr_path;
 }

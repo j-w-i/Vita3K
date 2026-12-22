@@ -40,6 +40,7 @@ int read_guest_path(EmuEnvState &emuenv, const SceUID thread_id, const Ptr<const
     if (length == IO_PATH_COPY_MAX)
         return SCE_KERNEL_ERROR_NO_MEMORY;
     host.assign(buffer.data(), length);
+    host = resolve_overlays(emuenv.io, host, write, thread_id, emuenv.vita_fs_path);
     return 0;
 }
 

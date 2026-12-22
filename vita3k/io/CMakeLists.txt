@@ -7,6 +7,7 @@ add_library(
 	include/io/functions.h
 	include/io/host_names.h
 	include/io/io.h
+	include/io/overlay.h
 	include/io/state.h
 	include/io/types.h
 	include/io/util.h
@@ -17,6 +18,7 @@ add_library(
 	src/filesystem.cpp
 	src/host_names.cpp
 	src/io.cpp
+	src/overlay.cpp
 	src/state_functions.cpp
 )
 

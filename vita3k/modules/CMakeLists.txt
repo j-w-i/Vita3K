@@ -44,6 +44,7 @@ set(SOURCE_LIST
 	SceFace/SceFace.cpp
 	SceFiber/SceFiber.cpp
 	SceFios2/SceFios2.cpp
+	SceFios2Kernel/fios_overlay.cpp
 	SceFios2Kernel/SceFios2Kernel.cpp
 	SceFios2Kernel/SceFios2Kernel02.cpp
 	SceFios2Kernel/SceFios2KernelForDriver.cpp

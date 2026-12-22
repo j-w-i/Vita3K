@@ -18,6 +18,7 @@
 #include <io/device.h>
 #include <io/functions.h>
 #include <io/host_names.h>
+#include <io/overlay.h>
 #include <io/state.h>
 
 #include <gtest/gtest.h>
@@ -115,4 +116,45 @@ TEST(HostNames, SeesAChangeOfAnOldDirectory) {
     EXPECT_EQ(names.find(host.path, host.path / "Dir/TWO"), host.path / "Dir/Two");
     fs::remove(host.path / "Dir/Two");
     EXPECT_EQ(names.find(host.path, host.path / "Dir/TWO"), host.path / "Dir/TWO");
+}
+
+static SceUID add_overlay(FiosOverlays &overlays, const SceFiosOverlayType type, const uint8_t order, const std::string_view dst, const std::string_view src) {
+    SceFiosProcessOverlay overlay{};
+    overlay.type = type;
+    overlay.order = order;
+    dst.copy(overlay.dst, sizeof(overlay.dst) - 1);
+    src.copy(overlay.src, sizeof(overlay.src) - 1);
+    SceUID id = 0;
+    EXPECT_EQ(overlays.add(overlay, 1, id), 0);
+    return id;
+}
+
+TEST(FiosOverlays, KeepsTheOrder) {
+    FiosOverlays overlays;
+    const SceUID last = add_overlay(overlays, SCE_FIOS_OVERLAY_TYPE_OPAQUE, 5, "ux0:a", "ux0:b");
+    const SceUID second = add_overlay(overlays, SCE_FIOS_OVERLAY_TYPE_OPAQUE, 1, "ux0:a", "ux0:b");
+    const SceUID first = add_overlay(overlays, SCE_FIOS_OVERLAY_TYPE_OPAQUE, 1, "ux0:a", "ux0:b");
+    EXPECT_EQ(overlays.list(0, 0xFF), (std::vector{ first, second, last }));
+    EXPECT_EQ(overlays.list(2, 0xFF), std::vector{ last });
+    // A changed order moves the overlay, its ID stays
+    SceFiosProcessOverlay overlay;
+    ASSERT_EQ(overlays.info(last, overlay), 0);
+    overlay.order = 0;
+    EXPECT_EQ(overlays.modify(last, overlay), 0);
+    EXPECT_EQ(overlays.list(0, 0xFF), (std::vector{ last, first, second }));
+    EXPECT_EQ(overlays.remove(first), 0);
+    EXPECT_EQ(overlays.remove(first), SCE_FIOS_ERROR_BAD_OVERLAY);
+}
+
+TEST(FiosOverlays, ResolvesWholeNamesInOnePass) {
+    FiosOverlays overlays;
+    add_overlay(overlays, SCE_FIOS_OVERLAY_TYPE_OPAQUE, 1, "app0:data", "ux0:patch");
+    add_overlay(overlays, SCE_FIOS_OVERLAY_TYPE_WRITABLE, 2, "ux0:patch/save", "ux0:save");
+    const auto none = [](const std::string &) { return std::optional<FiosOverlays::Entry>{}; };
+    const auto resolve = [&](const char *path, const bool write) { return overlays.resolve(path, write, 0, 0xFF, none); };
+    EXPECT_EQ(resolve("app0:/data/x", false), "ux0:/patch/x");
+    EXPECT_EQ(resolve("app0:/data", false), "ux0:/patch");
+    EXPECT_EQ(resolve("app0:/database", false), "app0:/database");
+    EXPECT_EQ(resolve("app0:/data/save/1", true), "ux0:/save/1");
+    EXPECT_EQ(resolve("app0:/data/save/1", false), "ux0:/patch/save/1");
 }

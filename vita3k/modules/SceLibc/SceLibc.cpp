@@ -479,7 +479,8 @@ EXPORT(int, fileno) {
 EXPORT(int, fopen, const char *filename, const char *mode) {
     TRACY_FUNC(fopen, filename, mode);
     LOG_WARN_IF(mode[0] != 'r', "fopen({}, {})", filename, *mode);
-    return open_file(emuenv.io, filename, SCE_O_RDONLY, 0, emuenv.vita_fs_path, export_name);
+    const std::string path = resolve_overlays(emuenv.io, filename, false, thread_id, emuenv.vita_fs_path);
+    return open_file(emuenv.io, path.c_str(), SCE_O_RDONLY, 0, emuenv.vita_fs_path, export_name);
 }
 
 EXPORT(int, fopen_s) {
