@@ -22,12 +22,33 @@
 
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <ranges>
 #include <unordered_map>
 #include <util/vector_utils.h>
 #include <utility>
 
 namespace ngs {
+
+struct VoiceScheduler::FinishedCalls {
+    struct Call {
+        const Rack *rack;
+        Ptr<void> callback;
+        SceNgsCallbackInfo info;
+    };
+
+    SceUID thread_id;
+    std::deque<Call> waiting;
+    // The rack of the callback that runs now
+    const Rack *current = nullptr;
+    // Set by a callback that releases the system. Only the thread of the update reads and sets it.
+    bool scheduler_gone = false;
+};
+
+VoiceScheduler::~VoiceScheduler() {
+    for (FinishedCalls *calls : finished_calls)
+        calls->scheduler_gone = true;
+}
 
 // Calls func with each voice the active patches of source go to, until it returns true. Returns
 // whether it did. A voice with several patches to another one gives it as many times.
@@ -188,17 +209,37 @@ void VoiceScheduler::release_at_update_end(Rack *rack, Ptr<void> callback) {
     rack_releases.push_back({ rack, callback });
 }
 
-void VoiceScheduler::wait_for_updates(std::unique_lock<std::recursive_mutex> &lock) {
+bool VoiceScheduler::has_finished_calls(const Rack *rack, const SceUID except_thread) const {
+    return std::ranges::any_of(finished_calls, [&](const FinishedCalls *calls) {
+        if (calls->thread_id == except_thread)
+            return false;
+        return !rack || calls->current == rack || std::ranges::contains(calls->waiting, rack, &FinishedCalls::Call::rack);
+    });
+}
+
+bool VoiceScheduler::can_release(const Rack *rack, const SceUID thread_id) const {
+    return !is_updating() && !has_finished_calls(rack, thread_id);
+}
+
+void VoiceScheduler::wait_for_release(std::unique_lock<std::recursive_mutex> &lock, const Rack *rack, const SceUID thread_id) {
     // Another update may begin before this thread gets the mutex back from the one that ended
-    updates_ended.wait(lock, [this] { return !is_updating(); });
+    updates_ended.wait(lock, [&] { return can_release(rack, thread_id); });
+}
+
+void VoiceScheduler::drop_finished_calls(const Rack *rack) {
+    for (FinishedCalls *calls : finished_calls) {
+        std::erase_if(calls->waiting, [&](const FinishedCalls::Call &call) { return call.rack == rack; });
+        // A new rack may take the memory of this one before the callback returns
+        if (calls->current == rack)
+            calls->current = nullptr;
+    }
 }
 
 void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID thread_id) {
     std::unique_lock<std::recursive_mutex> scheduler_lock(mutex);
     updates_running++;
 
-    // The callbacks to call at the end, with what they are given. Their voices and racks may be gone then.
-    std::vector<std::pair<Ptr<void>, SceNgsCallbackInfo>> callbacks;
+    FinishedCalls finished{ .thread_id = thread_id };
 
     // make a copy of the queue, this way we have no issue if it is modified in a callback
     std::vector<ngs::Voice *> queue_copy = queue;
@@ -220,13 +261,13 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
         memset(voice->products, 0, sizeof(voice->products));
 
         const uint32_t playback_id = voice->playback_id;
-        bool finished = keyed_off;
+        bool ended = keyed_off;
         uint32_t finished_module = 0;
 
         for (size_t i = 0; !keyed_off && i < voice->rack->modules.size(); i++) {
             if (voice->rack->modules[i]) {
                 if (voice->rack->modules[i]->process(kern, mem, thread_id, voice->datas[i], scheduler_lock, voice_lock)) {
-                    finished = true;
+                    ended = true;
                     finished_module = voice->rack->modules[i]->module_id();
                 }
                 if (voice->playback_id != playback_id)
@@ -244,29 +285,56 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
 
         voice->frame_count++;
 
-        if (finished) {
+        if (ended) {
             voice->is_keyed_off = true;
             voice->transition(mem, VOICE_STATE_FINALIZING);
             // The voice is already free for its finished callback, which may play it again
             end_playback(mem, voice);
             if (voice->finished_callback)
-                callbacks.emplace_back(voice->finished_callback, voice->callback_info(mem, voice->finished_callback_user_data, finished_module));
+                finished.waiting.push_back({ voice->rack, voice->finished_callback, voice->callback_info(mem, voice->finished_callback_user_data, finished_module) });
         }
     }
 
     updates_running--;
+    if (!finished.waiting.empty()) {
+        // The racks these callbacks aren't for can already go
+        if (!is_updating())
+            updates_ended.notify_all();
+
+        finished_calls.push_back(&finished);
+        while (!finished.waiting.empty()) {
+            const FinishedCalls::Call call = finished.waiting.front();
+            finished.waiting.pop_front();
+            finished.current = call.rack;
+            scheduler_lock.unlock();
+            invoke_callback(kern, mem, thread_id, call.callback, call.info);
+            if (finished.scheduler_gone)
+                return;
+            scheduler_lock.lock();
+            finished.current = nullptr;
+            updates_ended.notify_all();
+        }
+        vector_utils::erase_first(finished_calls, &finished);
+    }
+
+    // The release callbacks to call, with what they are given. Their racks are gone then.
+    std::vector<std::pair<Ptr<void>, SceNgsCallbackInfo>> released;
     // An update this one ran inside of, or next to, may still use the racks
     if (!is_updating()) {
-        for (const RackRelease &release : std::exchange(rack_releases, {})) {
-            callbacks.emplace_back(release.callback, SceNgsCallbackInfo{ .rack_handle = Ptr<void>(release.rack, mem), .userdata = release.rack->user_data });
+        std::erase_if(rack_releases, [&](const RackRelease &release) {
+            // The thread that calls these does the release after them
+            if (has_finished_calls(release.rack, SCE_UID_INVALID_UID))
+                return false;
+            released.emplace_back(release.callback, SceNgsCallbackInfo{ .rack_handle = Ptr<void>(release.rack, mem), .userdata = release.rack->user_data });
             release_rack(mem, release.rack->system, release.rack);
-        }
+            return true;
+        });
         updates_ended.notify_all();
     }
     scheduler_lock.unlock();
 
     // The system may be released from here on
-    for (const auto &[callback, info] : callbacks)
+    for (const auto &[callback, info] : released)
         invoke_callback(kern, mem, thread_id, callback, info);
 }
 

@@ -495,6 +495,7 @@ void release_rack(const MemState &mem, System *system, Rack *rack) {
     if (!rack)
         return;
 
+    system->voice_scheduler.drop_finished_calls(rack);
     for (const auto &voice : rack->voices) {
         Voice *v = voice.get(mem);
         system->voice_scheduler.deque_voice(v);

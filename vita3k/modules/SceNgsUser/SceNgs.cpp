@@ -356,13 +356,13 @@ EXPORT(SceInt32, sceNgsRackRelease, ngs::Rack *rack, Ptr<void> callback) {
         return SCE_NGS_OK;
     }
 
-    if (scheduler.is_updating()) {
+    if (!scheduler.can_release(rack, thread_id)) {
         // A module callback that gets here waits for the update that called it and softlocks ngs. The finished
         // and the rack release callbacks don't, they run after the update.
         LOG_WARN_ONCE("sceNgsRackRelease called in a synchronous way during a ngs update, contact devs if your game softlocks now.");
 
         const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
-        scheduler.wait_for_updates(lock);
+        scheduler.wait_for_release(lock, rack, thread_id);
     }
     ngs::release_rack(emuenv.mem, system, rack);
 
@@ -415,11 +415,11 @@ EXPORT(SceInt32, sceNgsSystemRelease, ngs::System *system) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
     std::unique_lock<std::recursive_mutex> lock(system->voice_scheduler.mutex);
-    if (system->voice_scheduler.is_updating()) {
+    if (!system->voice_scheduler.can_release(nullptr, thread_id)) {
         LOG_WARN_ONCE("sceNgsSystemRelease called during a ngs update, contact devs if your game softlocks now.");
 
         const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
-        system->voice_scheduler.wait_for_updates(lock);
+        system->voice_scheduler.wait_for_release(lock, nullptr, thread_id);
     }
 
     // The lock stays held up to the release, so no update can begin before it

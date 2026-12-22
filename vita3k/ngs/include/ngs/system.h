@@ -378,10 +378,11 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, 
     const VoiceProduct &data_to_deliver);
 
 bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parameters, Ptr<void> memspace, const uint32_t memspace_size);
-// Releases the system and its racks. lock holds the scheduler's mutex, and no update may be running.
+// Releases the system and its racks. lock holds the scheduler's mutex, and VoiceScheduler::can_release
+// must be true.
 void release_system(State &ngs, const MemState &mem, System *system, std::unique_lock<std::recursive_mutex> lock);
 bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description);
-// Releases a rack with the scheduler's mutex held. No update may be running.
+// Releases a rack with the scheduler's mutex held. VoiceScheduler::can_release must be true.
 void release_rack(const MemState &mem, System *system, Rack *rack);
 // Removes a patch of any system, or returns false if no voice has it
 bool remove_patch(State &ngs, const MemState &mem, Ptr<Patch> patch);

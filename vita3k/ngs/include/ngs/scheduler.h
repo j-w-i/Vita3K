@@ -55,12 +55,21 @@ enum class PatchError {
 // The kernel's locks may be taken below them, and no kernel lock is held when one of them is taken.
 //
 // Guest code never runs with one of them held, since a callback may make any NGS call, and may wait for
-// another thread that makes one. An update calls the finished and the rack release callbacks at its
-// end, when it no longer uses a voice. The callbacks of the modules run in the middle of it, since
+// another thread that makes one. The callbacks of the modules run in the middle of an update, since
 // they give the buffers the same grain goes on with. No voice is destroyed until the update ends, but
 // any voice may have been stopped, played again or changed when the locks are taken back. What a
 // module goes on with then depends on what ModuleData::invoke_callback returns.
+//
+// An update calls the finished callbacks after it, when it no longer uses a voice, then releases the
+// racks left to it and calls their callbacks. A finished callback is given its voice and rack, so they
+// stay until it returns: a release waits for the finished callbacks of the rack, or of all racks for a
+// system. Only the thread that calls them doesn't wait for itself. When a callback releases a rack or
+// the system, the ones still to be called for it are dropped. The scheduler may be gone after that, so
+// update() looks at FinishedCalls::scheduler_gone before it takes the mutex back.
 struct VoiceScheduler {
+    VoiceScheduler() = default;
+    ~VoiceScheduler();
+
     std::vector<Voice *> queue;
 
     std::recursive_mutex mutex;
@@ -85,9 +94,17 @@ protected:
     };
     std::vector<RackRelease> rack_releases;
 
+    // The finished callbacks a thread is calling after its update. Each is on the stack of its update().
+    struct FinishedCalls;
+    std::vector<FinishedCalls *> finished_calls;
+
+    // Whether a thread has finished callbacks of the rack to call or in progress, or of any rack for null.
+    // The ones of except_thread don't count.
+    bool has_finished_calls(const Rack *rack, SceUID except_thread) const;
+
     // How many updates are going on. One can start while another runs a callback.
     uint32_t updates_running = 0;
-    // Notified when the last one ends
+    // Notified when the last one ends, and after each finished callback
     std::condition_variable_any updates_ended;
 
 public:
@@ -110,11 +127,16 @@ public:
     // Stops the voices of the rack for its release, after which they can't be played. Returns false if
     // its release has already begun.
     bool begin_release(const MemState &mem, Rack *rack);
-    // Leaves a rack whose release has begun to the next update that ends, which then calls callback
+    // Leaves a rack whose release has begun to the next update that ends with no finished callback of the
+    // rack left, which then calls callback
     void release_at_update_end(Rack *rack, Ptr<void> callback);
     // Whether an update uses the voices, with the mutex held
     bool is_updating() const { return updates_running != 0; }
-    // Waits until no update uses the voices, with the mutex held through lock
-    void wait_for_updates(std::unique_lock<std::recursive_mutex> &lock);
+    // Whether thread_id can release the rack now, or the whole system for null, with the mutex held
+    bool can_release(const Rack *rack, SceUID thread_id) const;
+    // Waits until thread_id can do so, with the mutex held through lock
+    void wait_for_release(std::unique_lock<std::recursive_mutex> &lock, const Rack *rack, SceUID thread_id);
+    // Forgets the finished callbacks still to be called for a rack that is released, with the mutex held
+    void drop_finished_calls(const Rack *rack);
 };
 } // namespace ngs

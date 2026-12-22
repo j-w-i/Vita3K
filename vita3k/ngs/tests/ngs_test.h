@@ -95,11 +95,11 @@ public:
         return memory.cast<ngs::System>().get(mem);
     }
 
-    // A rack of one voice, which it returns
-    ngs::Voice *make_voice(const ngs::BussType type, const int channels = 2, const int patches = 2, ngs::System *owner = nullptr, const Ptr<void> user_data = {}) {
+    // A rack of voice_count voices, of which it returns the first
+    ngs::Voice *make_voice(const ngs::BussType type, const int channels = 2, const int patches = 2, ngs::System *owner = nullptr, const Ptr<void> user_data = {}, const int voice_count = 1) {
         SceNgsRackDescription description{
             .definition = ngs::get_voice_definition(ngs, mem, type),
-            .voice_count = 1,
+            .voice_count = voice_count,
             .channels_per_voice = channels,
             .max_patches_per_input = 8,
             .patches_per_output = patches,
