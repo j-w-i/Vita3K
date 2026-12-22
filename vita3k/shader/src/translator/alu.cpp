@@ -1009,7 +1009,7 @@ bool USSETranslatorVisitor::sop2(
     // Complement is the vector that when added with source creates a nice vec4(1.0).
     // Since the whole opcode is around stencil and blending.
     apply_complement_modifiers(src1_color, src1_mod, src_color_type, true);
-    apply_complement_modifiers(src1_alpha, src1_mod, src_alpha_type, false);
+    apply_complement_modifiers(src1_alpha, asrc1_mod, src_alpha_type, false);
 
     // Apply color selector
     spv::Id factored_rgb_lhs = color_selector_1_func(m_b, src_color_type, src1_color, src2_color, src1_alpha, src2_alpha);
