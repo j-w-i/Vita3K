@@ -9,7 +9,7 @@ affinity_migrate                fail     # the CPU fields of thread info, thread
 affinity_self_change_timing     fail     # threads ignore their core, so the core read after a mask change stays 0
 affinity_waiting_change         fail     # threads ignore their core, so a waiter whose mask changed runs on core 0
 affinity_widen                  fail     # threads are never READY or STANDBY and ignore their core
-app0_and_drive_roots            fail     # the picture, music and similar ux0: folders are plain directories, not the photo0: and music0: roots
+app0_and_drive_roots            pass
 app0_names                      pass
 app_free_sizes                  fail     # libfiber doesn't load without firmware
 app_memory_blocks               fail     # what the stub of sceKernelGetTLSAddr holds
@@ -26,13 +26,13 @@ appmgr_raw_path                 fail     # sceAppMgrGetRawPath only copies the p
 appmgr_save_data_mount_checks   fail     # save data mount and unmount do no checks and always succeed, no title ID or NULL block errors
 appmgr_save_data_param_sizes    fail     # save data mount and unmount ignore the size word and the NULL pointer and always succeed
 appmgr_system_event             crash    # sceAppMgrReceiveSystemEvent, then a host access past the guest's memory
-async_cancel_queued             fail     # async reads are stubs, so a queued read can't be cancelled and its wait and result are never filled in
-async_complete_cancel           fail     # sceIoReadAsync and the async completion calls are stubs, no event UID or result to complete or cancel
-async_dir_calls                 fail     # async directory calls are stubs, no event UID, no wait result and no descriptor
-async_ioctl_devctl              fail     # async ioctl and devctl are not implemented and succeed without the argument checks
-async_open_read                 fail     # sceIoOpenAsync, sceIoReadAsync and the async close are stubs, no event UID and no result in it
-async_param_block               fail     # async io calls are stubs, so no event UID, and the parameter block is never filled in
-async_queue_order               fail     # async io calls are stubs, so no read completes and no wait or result is filled in
+async_cancel_queued             pass
+async_complete_cancel           pass
+async_dir_calls                 pass
+async_ioctl_devctl              pass
+async_open_read                 pass
+async_param_block               pass
+async_queue_order               pass
 atomics                         pass
 audioin_open                    fail     # audio input ports use other ids, the open checks of type, grain and rate and the input errors differ
 audioin_state                   fail     # the adopt calls without a port and the mic gain calls are not implemented
@@ -111,7 +111,7 @@ cancel_calls_more               pass
 cancel_double_listed_wait_count pass
 cancel_rwlock_mixed_count_faults pass
 cancel_unknown_counts           pass
-case_and_spaces                 fail     # ux0 names are case sensitive on a case sensitive host
+case_and_spaces                 pass
 cb_wait_callback_writes_timeout pass
 cb_wait_callback_writes_timeout_more pass
 cb_wait_check_order             pass
@@ -245,7 +245,7 @@ delete_race_end_waiters         pass
 delete_with_waiters             pass
 delete_with_waiters_more        pass
 descriptor_access               pass
-devctl_ioctl                    fail     # Vita3K answers the 0x3001 free space query the test expects refused
+devctl_ioctl                    pass
 directories                     pass
 display                         pass
 display_framebuf_blocks         pass
@@ -316,15 +316,15 @@ exit_kinds_pending_callback     pass
 exit_process                    pass
 exit_process_thread             pass
 exit_status_null_order          pass
-fd_limit_open_count             fail     # a process may open more than 60 descriptors
+fd_limit_open_count             pass
 fiber_entry_returns             skip     # the fiber module doesn't load without firmware, and the return from the entry runs on from an unmapped pc, logging an invalid read for every instruction fetch, gigabytes before the timeout
 fiber_vfp                       fail     # libfiber doesn't load without firmware
 fibers                          crash    # the fiber module doesn't load without firmware, fiber argument checks
 files                           pass
-fios_overlay02                  fail     # FIOS overlays
-fios_overlay_resolve            fail     # FIOS overlays
-fios_overlay_table              fail     # FIOS overlays
-fios_path_normalize             fail     # fios overlay paths are not normalized before the match, so dot, dot dot and doubled separators miss the overlay
+fios_overlay02                  pass
+fios_overlay_resolve            pass
+fios_overlay_table              pass
+fios_path_normalize             pass
 format                          fail     # sceClibSnprintf with %#x and long arguments
 forvm_attr_refusal              pass
 forvm_dormant_no_vm_attr        pass
@@ -411,7 +411,7 @@ info_sizes                      pass
 info_syscall_opened_attr        pass
 info_syscall_size_blocks        pass
 io_concurrency                  pass
-io_priority                     fail     # sceIoGetPriority, sceIoSetPriority and the default priority calls are stubs, no range check and no stored value
+io_priority                     pass
 ioctl_bad_pointers              pass
 libc_gettimeofday_null_outputs  pass
 libc_time_store_and_null        pass
@@ -422,7 +422,7 @@ lock_failed_at_once_state       pass
 long_name_calls                 pass
 lowered_to_shared               fail     # threads ignore their core
 lseek32_position_past_int_max   pass
-lseek_offset_limits             fail     # a seek to the largest offset works, with no check that the position fits in 63 bits
+lseek_offset_limits             pass
 lw_cond                         pass
 lw_cond_after_mutex_delete      pass
 lw_cond_delete_relock_group     pass
@@ -758,7 +758,7 @@ path_call_orders                pass
 path_copy_in                    pass
 path_device_prefix              pass
 path_device_prefix_calls        pass
-path_limits                     fail     # a directory of 259 two byte characters is longer than the host allows for a name
+path_limits                     fail     # a name of 259 two byte characters is 518 bytes, and the host allows 255 in a name
 path_normalize                  pass
 path_second_device              pass
 path_spelling_limits            pass
@@ -768,7 +768,7 @@ plain_mutex_option_ceiling_ignored pass
 poll_calls                      pass
 poll_reserved_bit_simple_event  pass
 positioned_bad_buffers          pass
-pread_pwrite_zero_size_hides_errors fail     # a read or write of 0 bytes still checks the offset and the descriptor's mode
+pread_pwrite_zero_size_hides_errors pass
 preempt_keeps_context           fail     # the FPSCR a preempted thread set is lost when the preempting thread runs
 preempt_latency                 fail     # threads ignore their core and priority
 preempt_migrate                 fail     # threads ignore their core
@@ -793,7 +793,7 @@ random_number_repeat            pass
 read_after_resize               pass
 read_only_create_write          pass
 read_only_spelling              pass
-read_only_entries               fail     # chstat keeps the creation and access times
+read_only_entries               pass
 readonly_block_out              pass
 readonly_in                     fail     # setting a timer's time from read only memory isn't refused
 readonly_out_info               fail     # an opened block shares its original's address, so the app can still write an info opened read only
@@ -814,7 +814,7 @@ remote_process_time_arg_order   pass
 remote_process_time_own_pid     pass
 remote_raise_to_running_tie     fail     # threads ignore their core and priority
 remote_same_priority_ready      fail     # threads are never STANDBY and ignore their core and priority, so T and U end before the gate lifts
-rename_bare_new_name            fail     # a rename to a name with no device part is refused
+rename_bare_new_name            pass
 render_blend                    pass
 render_blend_precision          pass
 render_clear                    pass
@@ -948,7 +948,7 @@ syscall_block_page_end          pass
 syscall_callee_saved            pass
 syscall_exit_after_wake         skip     # the readied thread runs on its own host thread, so whether it runs during the spin, and so the order of the steps, is a race
 syscall_io_blocks               pass
-syscall_io_calls                fail     # Vita3K answers the 0x3001 free space query the test expects refused
+syscall_io_calls                pass
 syscall_io_path_blocks          pass
 syscall_lw_mutex_lock           pass
 syscall_module_bad_blocks       pass
@@ -1185,9 +1185,9 @@ tls_slot_reads                  pass
 tls_stack_guard                 pass
 tls_start_slots                 pass
 touch_args_panel_state          fail     # the touch calls take a count of 0, the panel reserved bytes and the sampling state differ, and the time stamps are 0
-tty_excl_name_order             fail     # a tty open with O_CREAT and O_EXCL works
-tty_open_names                  fail     # only tty0: to tty3: open as the tty device
-tty_write_lseek                 fail     # a seek on a tty descriptor gives 0x80010009
+tty_excl_name_order             pass
+tty_open_names                  pass
+tty_write_lseek                 pass
 uid                             pass
 uid_class                       pass
 uid_class_kinds                 pass
