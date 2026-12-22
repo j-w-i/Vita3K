@@ -574,8 +574,9 @@ void reset_app_state(EmuEnvState &state) {
     }
 }
 
-// Allocates the timer block. libkernel reads the process time from its one page, 8 pages in. Vita3K
-// leaves the page at zero for now. An app can't allocate this type, so it isn't in the type table.
+// Allocates the timer block. libkernel reads the process time from its one page, 8 pages in, which has
+// no memory for the app, so the CPU asks for the time on each read. An app can't allocate this type, so
+// it isn't in the type table.
 static bool alloc_timer_block(EmuEnvState &state) {
     constexpr SceKernelMemBlockType type = SCE_KERNEL_MEMBLOCK_TYPE_USER_IO_DEVICE_R;
     constexpr SceUInt32 type_bits = type & (MEMBLOCK_TYPE_MEMORY_ATTR_MASK | MEMBLOCK_TYPE_USER_ACCESS_MASK);
@@ -590,7 +591,14 @@ static bool alloc_timer_block(EmuEnvState &state) {
         .extraLow = extra_low,
         .extraHigh = size - extra_low - GUEST_PAGE_SIZE,
     };
-    return alloc_block(state.mem, *state.kernel.obj_store.get<SysmemState>(), "SceUserIOTimer", info, size, opt).has_value();
+    const auto block = alloc_block(state.mem, *state.kernel.obj_store.get<SysmemState>(), "SceUserIOTimer", info, size, opt);
+    if (!block)
+        return false;
+    const Address registers = (*block)->mapped_base();
+    unmap_from_guest(state.mem, registers, GUEST_PAGE_SIZE);
+    // The time is in the first two words, and the others aren't known
+    state.kernel.timer_registers = { registers, GUEST_PAGE_SIZE, [&kernel = state.kernel](uint32_t offset) { return offset == 0 ? kernel.process_time() : 0; } };
+    return true;
 }
 
 bool late_init(EmuEnvState &state) {

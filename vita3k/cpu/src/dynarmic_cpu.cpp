@@ -194,6 +194,8 @@ public:
     template <typename T>
     T MemoryRead(Dynarmic::A32::VAddr addr) {
         if (!is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+            if (cpu.device_registers && cpu.device_registers->contains(addr, sizeof(T)))
+                return static_cast<T>(cpu.device_registers->read((addr - cpu.device_registers->address) & ~7U) >> (addr % 8 * 8));
             data_abort("read", addr);
             return 0;
         }

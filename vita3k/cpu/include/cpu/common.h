@@ -25,6 +25,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
@@ -38,6 +39,16 @@ struct MemState;
 using CPUStatePtr = std::unique_ptr<CPUState>;
 
 inline constexpr std::size_t MAX_CORE_COUNT = 150;
+
+// Registers of a device, at an address with no memory
+struct DeviceRegisters {
+    Address address = 0;
+    uint32_t size = 0;
+    // Gives the 8 bytes at an offset that is a multiple of 8
+    std::function<uint64_t(uint32_t offset)> read;
+
+    bool contains(Address addr, uint32_t len) const { return addr >= address && static_cast<uint64_t>(addr) + len <= static_cast<uint64_t>(address) + size; }
+};
 
 // What a fault was
 enum class GuestFault : uint8_t {

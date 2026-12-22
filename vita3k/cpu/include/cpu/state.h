@@ -40,6 +40,9 @@ struct CPUState {
     // The return address a guest call gets in LR. Execution stops there.
     Address return_pc = 0;
 
+    // The registers guest code reads like memory, none for null
+    const DeviceRegisters *device_registers = nullptr;
+
     // Set by the kubridge fault handler from a signal, read by the CPU after it halts
     std::atomic<bool> abort_pending{ false };
     std::atomic<uint32_t> abort_fault_addr{ 0 };
