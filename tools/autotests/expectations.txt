@@ -56,7 +56,7 @@ callback_deleted_object         pass
 callback_edges                  pass
 callback_entry_state            pass
 callback_errors                 pass
-callback_event_results          fail     # event calls don't take message pipe UIDs
+callback_event_results          pass
 callback_event_waits            pass
 callback_exit_call              pass
 callback_exit_check             pass
