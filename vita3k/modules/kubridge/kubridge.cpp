@@ -68,7 +68,7 @@ static bool abort_aware_fault_callback(Address fault_addr, bool write, Address r
 }
 
 // Convert kubridge protection flags to Vita3K MemPerm.
-// Note: EXEC is not mapped — dynarmic handles execute permission separately.
+// Note: EXEC is not mapped — allow_guest lets the code run.
 static MemPerm ku_prot_to_memperm(uint32_t prot) {
     if (prot & KU_KERNEL_PROT_WRITE)
         return MemPerm::ReadWrite;
@@ -99,6 +99,7 @@ EXPORT(int, kuKernelMemProtect, Ptr<void> addr, SceSize len, uint32_t prot) {
         // ReadWrite or more permissive — just unprotect
         remove_protect(emuenv.mem, addr.address(), len);
     }
+    allow_guest(emuenv.mem, addr.address(), len, prot & KU_KERNEL_PROT_WRITE, prot & KU_KERNEL_PROT_EXEC);
 
     LOG_DEBUG("kuKernelMemProtect: addr={} len={} prot=0x{:02X} -> perm={}",
         log_hex(addr.address()), len, prot, static_cast<int>(perm));
@@ -154,6 +155,7 @@ EXPORT(int, kuKernelMemCommit, Ptr<void> addr, SceSize len, uint32_t prot, Ptr<K
     } else {
         remove_protect(emuenv.mem, va, len);
     }
+    allow_guest(emuenv.mem, va, len, prot & KU_KERNEL_PROT_WRITE, prot & KU_KERNEL_PROT_EXEC);
 
     LOG_DEBUG("kuKernelMemCommit: addr={} len={} prot=0x{:02X} -> perm={}",
         log_hex(va), len, prot, static_cast<int>(perm));

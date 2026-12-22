@@ -114,8 +114,8 @@ public:
         if (cpu.log_mem)
             LOG_TRACE("Instruction fetch at address 0x{:X}", addr);
         // Code can't run from a page that isn't mapped, like the null pages or a block that was
-        // freed, and the fetch ends the app
-        if (!is_valid_addr_len(cpu.mem, addr, sizeof(uint32_t)))
+        // freed, or from a block for data, and the fetch ends the app
+        if (!is_runnable_addr_len(cpu.mem, addr, sizeof(uint32_t)))
             return std::nullopt;
         return MemoryRead32(addr);
     }
@@ -183,7 +183,7 @@ public:
 
     template <typename T>
     void MemoryWrite(Dynarmic::A32::VAddr addr, T value) {
-        if (!is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+        if (!is_storable_addr_len(cpu.mem, addr, sizeof(T))) {
             fault("write", addr);
             return;
         }
@@ -212,7 +212,7 @@ public:
     template <typename T>
     bool MemoryWriteExclusive(Dynarmic::A32::VAddr addr, T value, T expected) {
         // An exclusive access also faults at an address that isn't a multiple of its size
-        if (addr % sizeof(T) != 0 || !is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+        if (addr % sizeof(T) != 0 || !is_storable_addr_len(cpu.mem, addr, sizeof(T))) {
             fault("exclusive write", addr);
             return false;
         }
@@ -301,7 +301,7 @@ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
     config.arch_version = Dynarmic::A32::ArchVersion::v7;
     config.callbacks = cb.get();
     if (mem.use_page_table) {
-        config.page_table = (log_mem || !cpu_opt) ? nullptr : reinterpret_cast<decltype(config.page_table)>(mem.page_table.get());
+        config.page_table = (log_mem || !cpu_opt) ? nullptr : reinterpret_cast<decltype(config.page_table)>(mem.jit_page_table.get());
         config.absolute_offset_page_table = true;
     } else if (!log_mem && cpu_opt) {
         config.fastmem_pointer = std::bit_cast<uintptr_t>(mem.memory.get());
