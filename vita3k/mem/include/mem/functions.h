@@ -45,6 +45,15 @@ enum struct MemPerm {
     ReadWrite = ReadOnly | WriteOnly
 };
 
+// What the guest's own code can't do with a page, next to the MemPerm of the kernel calls it makes
+enum GuestPageFlags : uint8_t {
+    // A store faults. Without it, the guest can store to a page a kernel call may only read, as code does
+    // that writes itself.
+    PAGE_STORE_FAULTS = 0x4,
+    // Code doesn't run
+    PAGE_NO_EXECUTE = 0x8,
+};
+
 bool init(MemState &state, const bool use_page_table);
 void deinit_mem(MemState &state);
 // Allocates size bytes of the user address space at a multiple of alignment, where 0 is any page,
@@ -56,12 +65,20 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
 void remove_protect(MemState &state, Address addr, uint32_t size);
 void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *addr_ptr);
 void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size);
-// Whether a protection holds the page at addr
+// The host memory of one external mapping that all the size bytes at addr are in, or null
+uint8_t *external_memory_at(MemState &mem, Address addr, uint32_t size);
+// Ends the protections that hold the size bytes at addr the way accesses to all of them do
+void end_protections(MemState &state, Address addr, uint32_t size);
+// Whether a protection was made that holds the page at addr
 bool is_protecting(MemState &state, Address addr);
 bool is_valid_addr(const MemState &state, Address addr);
 bool is_valid_addr_len(const MemState &state, Address addr, uint32_t len);
 // Whether the guest may write all of the len bytes at addr
 bool is_writable_addr_len(const MemState &state, Address addr, uint32_t len);
+// Whether a store of the guest's code to all of the len bytes at addr goes through
+bool is_storable_addr_len(const MemState &state, Address addr, uint32_t len);
+// Whether the guest may run the len bytes at addr
+bool is_runnable_addr_len(const MemState &state, Address addr, uint32_t len);
 // The bytes from addr, at most size, that are one run of host memory, so one host pointer covers them
 uint32_t host_run_len(const MemState &state, Address addr, uint32_t size);
 // Copies size guest bytes to dst, false and nothing copied when any of them isn't mapped
@@ -87,16 +104,30 @@ void notify_write_access(uint8_t *address) noexcept;
 Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, std::string_view name);
 // Allocates size bytes at address, or returns 0 when any of their pages is taken
 Address allocate_at(MemState &state, Address address, uint32_t size, std::string_view name);
-// allocate_at with the state's mutex held
-Address allocate_at_locked(MemState &state, Address address, uint32_t size, std::string_view name);
+// allocate_at with the state's mutex held. Without has_memory the pages have none and can't be mapped
+// to the guest, for alias_memory to give them some.
+Address allocate_at_locked(MemState &state, Address address, uint32_t size, std::string_view name, bool has_memory = true);
+// Makes the size bytes at alias, which are allocated with no memory, show the memory of the ones at
+// original, which are allocated and may be mapped and in use. What the guest may do with each of the two
+// is its own. A write through one ends the protections of the other. original and size are the same for
+// every alias of the memory. When one is deallocated the others keep the memory.
+// False when the host can't show memory twice: outside of page table mode it takes whole host pages, so
+// that is a range that isn't a multiple of 16 KiB on a host with such pages, or Windows before 10 1803.
+bool alias_memory(MemState &state, Address original, uint32_t size, Address alias);
+// Whether alias_memory puts other host memory behind original the first time, so a pointer to it that the
+// GPU driver holds goes stale
+bool alias_moves_memory(MemState &state, Address original);
 // The lowest run of free pages in [base, end), as its address and size, with a size of 0 when there is
 // none, with the state's mutex held. base is a multiple of a page, and the page of end's last byte is in.
 std::pair<Address, uint32_t> free_range_locked(const MemState &state, Address base, Address end);
 // Gives back the allocation at address
 void deallocate(MemState &state, Address address);
-// Maps the pages of the size bytes at address, which an allocation holds, to the guest with what it
-// may do with them. The protections of them hold again.
-void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm);
+// Maps the pages of the size bytes at address, which an allocation holds, to the guest with what kernel
+// calls may do with them for it, and the GuestPageFlags for its own code. The protections of them hold
+// again.
+void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm, uint8_t flags = 0);
+// Lets the guest's code also store to the mapped pages of the size bytes at address, or run them
+void allow_guest(MemState &state, Address address, uint32_t size, bool store, bool execute);
 // Takes the pages of the size bytes at address away from the guest. They read as unmapped and keep
 // their contents, and no protection that starts or ends meanwhile gives the host access to them. A
 // protection of them stays.

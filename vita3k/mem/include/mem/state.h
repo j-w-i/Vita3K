@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 struct AllocMemPage {
     uint32_t allocated : 4;
@@ -72,6 +73,24 @@ struct MemExternalMapping {
     uint32_t size;
 };
 
+namespace host_memory {
+class SharedPages;
+}
+
+// Memory the guest sees at more than one range, its views
+struct MemShare {
+    uint32_t size = 0;
+    // The base of each view, each of size bytes
+    std::vector<Address> views;
+    // In page table mode, the view whose part of the reservation holds the memory
+    Address home = 0;
+    // Else the host memory the views show
+    std::unique_ptr<host_memory::SharedPages> pages;
+
+    MemShare();
+    ~MemShare();
+};
+
 struct MemState {
     // Guards everything below but the memory itself. Only the functions of mem take it, and the fault
     // handler takes it too, so nothing that holds it touches guest memory that may fault.
@@ -84,12 +103,19 @@ struct MemState {
     // The state of each page, its PAGE_ bits. Written with the mutex held, and read without it by
     // the checks of a guest address.
     PageStates pages;
+    // The protections by the addresses they were made with. One of a view holds for the other views of
+    // the same memory too.
     ProtectSegmentTrees protect_tree;
+    // The memory with more than one view, by the base of each view
+    std::map<Address, std::shared_ptr<MemShare>> shares;
 
     PageNameMap page_name_map;
 
     bool use_page_table = false;
     PageTable page_table;
+    // What the JIT uses of page_table. It has no entry for a page that a store of the guest faults on,
+    // or any access, so the JIT asks the CPU's callbacks for them.
+    PageTable jit_page_table;
     std::map<uintptr_t, MemExternalMapping, std::greater<>> external_mapping;
 
     std::atomic_flag invalid_access_logged;

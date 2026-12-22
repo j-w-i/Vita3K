@@ -9,12 +9,19 @@ add_library(
 	include/mem/state.h
 	include/mem/util.h
 	src/allocator.cpp
+	src/host_memory.cpp
+	src/host_memory.h
 	src/mem.cpp
 )
 
 target_include_directories(mem PUBLIC include)
 
 target_link_libraries(mem PUBLIC util)
+
+if(ANDROID)
+	# For its shared memory
+	target_link_libraries(mem PUBLIC android)
+endif()
 
 if(TRACY_ENABLE_ON_CORE_COMPONENTS)
 	target_link_libraries(mem PRIVATE tracy)
@@ -26,6 +33,7 @@ if(NOT ANDROID)
 		tests/allocator_tests.cpp
 		tests/first_fit_tests.cpp
 		tests/guest_copy_tests.cpp
+		tests/shared_memory_tests.cpp
 	)
 
 	target_include_directories(mem-tests PRIVATE include)
