@@ -183,6 +183,19 @@ HostNames::Change::~Change() {
         names.update(path);
 }
 
+void HostNames::create_directories(const fs::path &path, std::error_code &error) {
+    std::vector<fs::path> missing;
+    for (fs::path directory = path.has_filename() ? path : path.parent_path(); directory.has_relative_path() && !fs::exists(directory, error); directory = directory.parent_path())
+        missing.push_back(directory);
+    for (auto directory = missing.rbegin(); directory != missing.rend(); ++directory) {
+        const Change change(*this, *directory);
+        if (!fs::create_directory(*directory, error))
+            break;
+    }
+    // This finds every directory made, or tells why one can't be
+    fs::create_directories(path, error);
+}
+
 void HostNames::clear() {
     const std::lock_guard lock(mutex);
     directories.clear();

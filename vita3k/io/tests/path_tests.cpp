@@ -182,6 +182,34 @@ TEST(HostNames, RenamesInANewDirectory) {
     EXPECT_EQ(names.find(host.path, dir / "TWO"), dir / "Two");
 }
 
+TEST(HostNames, SeesTheDirectoriesItMakes) {
+    const HostDirectory host;
+    host.add_file("Dir/One");
+    if (fs::exists(host.path / "dir"))
+        GTEST_SKIP() << "The host finds any letter case itself";
+    const fs::path dir = host.path / "Dir";
+    HostNames names;
+    const auto find = [&](const char *name) { return names.find(host.path, dir / name); };
+    EXPECT_EQ(find("TWO"), dir / "TWO");
+    {
+        const HostNames::Change change(names, dir / "Two");
+        host.add_file("Dir/Two");
+    }
+    // A host whose times step leaves the time of the change before
+    const auto modified = fs::last_write_time(dir);
+    std::error_code error;
+    names.create_directories(dir / "Sub/Deep/", error);
+    EXPECT_FALSE(error);
+    fs::last_write_time(dir, modified);
+    EXPECT_EQ(find("SUB/DEEP"), dir / "Sub/Deep");
+
+    // One that is there is fine, one below a file isn't
+    names.create_directories(dir / "Sub", error);
+    EXPECT_FALSE(error);
+    names.create_directories(dir / "One/Sub", error);
+    EXPECT_TRUE(error);
+}
+
 TEST(HostNames, RemovesOneOfTwoLetterCases) {
     const HostDirectory host;
     host.add_file("Dir/Name");

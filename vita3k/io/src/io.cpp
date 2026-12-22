@@ -2046,7 +2046,7 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
         if (is_read_only_mount(device::get_device(resolved_guest_path(dir))))
             return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
         std::error_code error;
-        fs::create_directories(emulated_path, error);
+        io.host_names.create_directories(emulated_path, error);
         if (error)
             return IO_ERROR(host_open_error(error.default_error_condition().value()));
         return 0;

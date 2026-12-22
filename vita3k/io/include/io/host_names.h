@@ -30,7 +30,8 @@
 // entry of a name on a host that tells the cases apart. The directories it listed are kept, each one
 // until its modification time shows a change, so entries that anything adds or removes are seen. A
 // change the emulator makes itself updates the listing, so an app that writes many files in one
-// directory doesn't have it listed again for each.
+// directory doesn't have it listed again for each. Two changes can leave the same time, so while an
+// app runs each one has to go through a Change: one made without it right after another isn't seen.
 class HostNames {
 public:
     // Goes around a host call that adds or removes the entry at a path
@@ -51,6 +52,8 @@ public:
     // Returns path with each name below base that the host doesn't have replaced by the entry which
     // differs from it only in letter case. A name with no such entry stays, for a create.
     fs::path find(const fs::path &base, const fs::path &path);
+    // Makes a directory and the missing ones above it, each as a change of its own
+    void create_directories(const fs::path &path, std::error_code &error);
     void clear();
 
     // The form of a UTF-8 name that its spellings in other letter cases share
