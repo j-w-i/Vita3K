@@ -1128,8 +1128,10 @@ EXPORT(SceInt32, _sceKernelGetTimerInfo, SceUID timer_handle, Ptr<SceKernelTimer
     if (!copy_from_guest(emuenv.mem, &info, pInfo.address(), opt.size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     SceKernelTimerInfo full;
-    if (!timer || timer->timer_info(full) != SCE_KERNEL_OK)
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
+    if (!timer || timer->timer_info(full) != SCE_KERNEL_OK) {
+        // The bytes go back also for a UID that finds no timer
+        return RET_ERROR(is_writable_addr_len(emuenv.mem, pInfo.address(), opt.size) ? SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    }
     if (info.size > sizeof(info))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
     // A running timer's base is the process time it counts from

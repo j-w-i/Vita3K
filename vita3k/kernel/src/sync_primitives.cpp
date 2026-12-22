@@ -2548,6 +2548,18 @@ static bool list_readable(const MemState &mem, Ptr<const MsgPipeVector> vectors,
     return count <= std::numeric_limits<SceUInt32>::max() / sizeof(MsgPipeVector) && is_valid_addr_len(mem, vectors.address(), count * sizeof(MsgPipeVector));
 }
 
+// The timeout word at address, which the app can read, for the end of the wait to put the time left in.
+// The time left goes to unwritten, which has the same timeout, when the app may not write there. Null
+// when there is no timeout.
+static SceUInt32 *timeout_word(const MemState &mem, Ptr<SceUInt32> address, SceUInt32 &unwritten) {
+    if (!address)
+        return nullptr;
+    if (is_writable_addr_len(mem, address.address(), sizeof(SceUInt32)))
+        return address.get(mem);
+    copy_from_guest(mem, &unwritten, address.address(), sizeof(unwritten));
+    return &unwritten;
+}
+
 SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks) {
     // DONT_WAIT reads the whole list first and fails at once if it can't, then ends like a try that
     // writes no size, and a wait with callbacks runs them after it
@@ -2575,7 +2587,8 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const Ms
 
     const WaitRequest request{ .receiver = &receiver };
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MSG_PIPE, callbacks);
-    SceUInt32 *const time_left = timeout ? timeout.get(thread.mem) : nullptr;
+    SceUInt32 unwritten = 0;
+    SceUInt32 *const time_left = timeout_word(thread.mem, timeout, unwritten);
     const Deadline deadline = deadline_from(time_left);
     while (true) {
         if (const SceInt32 r = run_wait_callbacks(guard, thread, callbacks))
@@ -2627,7 +2640,8 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPi
 
     const WaitRequest request{ .sender = &sender };
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MSG_PIPE, callbacks);
-    SceUInt32 *const time_left = timeout ? timeout.get(thread.mem) : nullptr;
+    SceUInt32 unwritten = 0;
+    SceUInt32 *const time_left = timeout_word(thread.mem, timeout, unwritten);
     const Deadline deadline = deadline_from(time_left);
     while (true) {
         if (const SceInt32 r = run_wait_callbacks(guard, thread, callbacks))
