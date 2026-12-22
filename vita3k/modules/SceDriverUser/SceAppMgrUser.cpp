@@ -17,10 +17,14 @@
 
 #include "SceAppMgrUser.h"
 
+#include <app/state.h>
 #include <emuenv/app_util.h>
 #include <io/device.h>
 #include <io/functions.h>
 #include <io/io.h>
+#include <kernel/state.h>
+#include <kernel/sync_primitives.h>
+#include <mem/functions.h>
 #include <packages/functions.h>
 
 #include <modules/module_parent.h>
@@ -78,6 +82,24 @@ EXPORT(int, sceAppMgrAddContMount) {
     return UNIMPLEMENTED();
 }
 
+// Notes that the app has the mount point, false when it had it already
+static bool add_mount(EmuEnvState &emuenv, const std::string_view mount_point) {
+    app::GuestAppState &guest = emuenv.app.guest;
+    const std::lock_guard<std::mutex> lock(guest.mounts_mutex);
+    return guest.mounts.emplace(mount_point).second;
+}
+
+// Ends a mount, false when nothing is mounted there
+static bool remove_mount(EmuEnvState &emuenv, const std::string_view mount_point) {
+    app::GuestAppState &guest = emuenv.app.guest;
+    const std::lock_guard<std::mutex> lock(guest.mounts_mutex);
+    const auto it = guest.mounts.find(mount_point);
+    if (it == guest.mounts.end())
+        return false;
+    guest.mounts.erase(it);
+    return true;
+}
+
 EXPORT(int, sceAppMgrAppDataMount, int mountId, Ptr<char> mountPoint) {
     TRACY_FUNC(sceAppMgrAppDataMount, mountId, mountPoint.address());
     if (!mountPoint)
@@ -119,6 +141,9 @@ EXPORT(int, sceAppMgrAppDataMount, int mountId, Ptr<char> mountPoint) {
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     if (point.empty())
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    // A second mount gives the name of the first one
+    if (!add_mount(emuenv, point))
+        return RET_ERROR(SCE_APPMGR_ERROR_ALREADY_MOUNTED);
     return 0;
 }
 
@@ -132,15 +157,42 @@ EXPORT(int, sceAppMgrAppMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrAppParamGetInt) {
-    TRACY_FUNC(sceAppMgrAppParamGetInt);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrAppParamGetInt, int pid, int param, Ptr<int> out) {
+    TRACY_FUNC(sceAppMgrAppParamGetInt, pid, param, out);
+    if (!out)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    // The output is cleared first, also when the call fails
+    const int value = 0;
+    if (!copy_to_guest(emuenv.mem, out.address(), &value, sizeof(value)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+
+    // Only the shell may ask for another process
+    if (pid != 0 && pid != PROCESS_ID)
+        return RET_ERROR(SCE_APPMGR_ERROR_NO_PERMISSION);
+
+    switch (param) {
+    case 1:
+    case 2:
+    case 3:
+    case 4:
+    case 5:
+    case 0xB:
+    case 0xD:
+    case 0x10:
+        // What these hold isn't known, so they all read 0
+        return STUBBED("Set to 0");
+    case 0xF:
+    case 0x11:
+        return RET_ERROR(SCE_APPMGR_ERROR_NO_PERMISSION);
+    default:
+        return RET_ERROR(SCE_APPMGR_ERROR_UNKNOWN_PARAM_ID);
+    }
 }
 
-EXPORT(SceInt32, sceAppMgrAppParamGetString, int pid, int param, char *string, SceSize length) {
+EXPORT(SceInt32, sceAppMgrAppParamGetString, int pid, int param, Ptr<char> string, SceSize length) {
     TRACY_FUNC(sceAppMgrAppParamGetString, pid, param, string, length);
-    sceAppMgrAppParamGetStringOptParam opt{ length, 0, 0, 0 };
-    return CALL_EXPORT(_sceAppMgrAppParamGetString, pid, param, string, &opt);
+    return app_param_get_string(emuenv, export_name, pid, param, string, length);
 }
 
 EXPORT(int, sceAppMgrAppParamSetString) {
@@ -259,7 +311,7 @@ EXPORT(int, sceAppMgrGetAppMgrState) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, sceAppMgrGetAppParam, char *param) {
+EXPORT(SceInt32, sceAppMgrGetAppParam, Ptr<char> param) {
     TRACY_FUNC(sceAppMgrGetAppParam, param);
     return CALL_EXPORT(_sceAppMgrGetAppParam, param);
 }
@@ -295,28 +347,45 @@ EXPORT(int, sceAppMgrGetCurrentBgmState2) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetDevInfo, const char *dev, uint64_t *max_size, uint64_t *free_size) {
+EXPORT(int, sceAppMgrGetDevInfo, Ptr<const char> dev, Ptr<uint64_t> max_size, Ptr<uint64_t> free_size) {
     TRACY_FUNC(sceAppMgrGetDevInfo, dev, max_size, free_size);
-    if (dev == nullptr) {
+    if (!dev)
         return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
-    }
 
-    auto device = device::get_device(dev);
+    std::array<char, 0x124> name{};
+    const int length = strncpy_from_guest(emuenv.mem, name.data(), dev.address(), static_cast<uint32_t>(name.size()));
+    if (length < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (length == static_cast<int>(name.size()))
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+
+    auto device = device::get_device(name.data());
     if (device == VitaIoDevice::_INVALID) {
-        LOG_ERROR("Cannot find device for path: {}", dev);
+        LOG_ERROR("Cannot find device for path: {}", name.data());
         return RET_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
     fs::path dev_path = boost::describe::enum_to_string(device, "");
     fs::path path = emuenv.vita_fs_path / dev_path;
-    fs::space_info space = fs::space(path);
+    // A device that has no directory yet is on the same host disk
+    std::error_code error;
+    fs::space_info space = fs::space(path, error);
+    if (error)
+        space = fs::space(emuenv.vita_fs_path, error);
+    if (error) {
+        LOG_ERROR("Cannot get the space of {}: {}", path, error.message());
+        return RET_ERROR(SCE_ERROR_ERRNO_ENOENT);
+    }
 
     // TODO: Use free or available?
     // free = free space available on the whole partition
     // available = free space available to a non-privileged process
     // Using available in case the drive is nearly full and the game tries to write since available will always be smaller
-    *free_size = space.available;
-    *max_size = space.capacity;
+    const uint64_t available = space.available;
+    const uint64_t capacity = space.capacity;
+    if ((free_size && !copy_to_guest(emuenv.mem, free_size.address(), &available, sizeof(available)))
+        || (max_size && !copy_to_guest(emuenv.mem, max_size.address(), &capacity, sizeof(capacity))))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     return 0;
 }
@@ -361,11 +430,28 @@ EXPORT(int, sceAppMgrGetPidListForShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetRawPath, char *path, char *resolved_path, int resolved_path_size) {
-    TRACY_FUNC(sceAppMgrGetRawPath, resolved_path, path, resolved_path_size);
-    STUBBED("Using strncpy");
-    strncpy(resolved_path, path, resolved_path_size);
-    return 0;
+EXPORT(int, sceAppMgrGetRawPath, Ptr<const char> path, Ptr<char> resolved_path, SceSize resolved_path_size) {
+    TRACY_FUNC(sceAppMgrGetRawPath, path, resolved_path, resolved_path_size);
+    // The path is resolved by the overlay driver, which has this error for a buffer the result doesn't fit in
+    constexpr uint32_t SCE_FIOS_ERROR_BUFFER_TOO_SMALL = 0x80820018;
+    constexpr SceSize max_path = 0x124;
+    if (!path || !resolved_path)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    std::array<char, max_path> name{};
+    const int length = strncpy_from_guest(emuenv.mem, name.data(), path.address(), max_path);
+    if (length < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (length == static_cast<int>(max_path))
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    const SceSize size = static_cast<SceSize>(length) + 1;
+    if (size > resolved_path_size)
+        return RET_ERROR(SCE_FIOS_ERROR_BUFFER_TOO_SMALL);
+
+    // The random drive names of the mounts aren't emulated, so the path stays one the app can open
+    if (!copy_to_guest(emuenv.mem, resolved_path.address(), name.data(), size))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return STUBBED("The path is copied as it is");
 }
 
 EXPORT(int, sceAppMgrGetRawPathOfApp0ByAppIdForShell) {
@@ -418,11 +504,15 @@ EXPORT(int, sceAppMgrGetSystemDataFilePlayReady) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetUserDirPath, int partition_id, char *userDirPath, SceSize path_maxlen) {
+EXPORT(int, sceAppMgrGetUserDirPath, int partition_id, Ptr<char> userDirPath, SceSize path_maxlen) {
     TRACY_FUNC(sceAppMgrGetUserDirPath, partition_id, userDirPath, path_maxlen);
-    STUBBED("Using strncpy");
+    // The buffer needs 32 bytes, however short the path is
+    if (!userDirPath || path_maxlen < 32)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
     const auto partition = partition_id == 1 ? "ur0:" : "ux0:";
-    fmt::format_to_n(userDirPath, path_maxlen, "{}user/{}{}", partition, emuenv.io.user_id, '\0');
+    const std::string dir_path = fmt::format("{}user/{}", partition, emuenv.io.user_id);
+    if (!copy_to_guest(emuenv.mem, userDirPath.address(), dir_path.c_str(), static_cast<uint32_t>(std::min<size_t>(dir_path.size() + 1, 32))))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return 0;
 }
 
@@ -501,7 +591,7 @@ EXPORT(int, sceAppMgrLaunchVideoStreamingApp) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
+EXPORT(SceInt32, sceAppMgrLoadExec, Ptr<const char> appPath, Ptr<const Ptr<const char>> argv, Ptr<const SceAppMgrLoadExecOptParam> optParam) {
     TRACY_FUNC(sceAppMgrLoadExec, appPath, argv, optParam);
     return CALL_EXPORT(_sceAppMgrLoadExec, appPath, argv, optParam);
 }
@@ -521,7 +611,7 @@ EXPORT(int, sceAppMgrLoopBackMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, sceAppMgrMmsMount, SceInt32 id, char *mount_point) {
+EXPORT(SceInt32, sceAppMgrMmsMount, SceInt32 id, Ptr<char> mount_point) {
     TRACY_FUNC(sceAppMgrMmsMount, id, mount_point);
     return CALL_EXPORT(_sceAppMgrMmsMount, id, mount_point);
 }
@@ -566,11 +656,15 @@ EXPORT(int, sceAppMgrReceiveEvent) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrReceiveEventNum, SceUInt32 *eventNum) {
+EXPORT(int, sceAppMgrReceiveEventNum, Ptr<SceUInt32> eventNum) {
     TRACY_FUNC(sceAppMgrReceiveEventNum, eventNum);
+    if (!eventNum)
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
 
     // Vita3K does not yet manage events
-    *eventNum = 0;
+    const SceUInt32 count = 0;
+    if (!copy_to_guest(emuenv.mem, eventNum.address(), &count, sizeof(count)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     return STUBBED("Set eventNum to 0");
 }
@@ -585,19 +679,36 @@ EXPORT(int, sceAppMgrReceiveShellEvent) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrReceiveSystemEvent, SceAppMgrSystemEvent *systemEvent) {
+EXPORT(int, sceAppMgrReceiveSystemEvent, Ptr<SceAppMgrSystemEvent> systemEvent) {
     TRACY_FUNC(sceAppMgrReceiveSystemEvent, systemEvent);
-    systemEvent->systemEvent = SCE_APPMGR_SYSTEMEVENT_ON_RESUME;
-    return UNIMPLEMENTED();
+    return CALL_EXPORT(_sceAppMgrReceiveSystemEvent, systemEvent);
 }
 
-EXPORT(int, sceAppMgrSaveDataAddMount) {
-    TRACY_FUNC(sceAppMgrSaveDataAddMount);
-    return UNIMPLEMENTED();
+struct SceAppMgrSaveDataAddMountParam {
+    char title_id[16];
+    char dir_name[32];
+    char mount_point[16];
+};
+static_assert(sizeof(SceAppMgrSaveDataAddMountParam) == 0x40);
+
+EXPORT(int, sceAppMgrSaveDataAddMount, Ptr<const SceAppMgrSaveDataAddMountParam> param) {
+    TRACY_FUNC(sceAppMgrSaveDataAddMount, param);
+    if (!param)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    SceAppMgrSaveDataAddMountParam block;
+    if (!copy_from_guest(emuenv.mem, &block, param.address(), sizeof(block)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+
+    // Only the titles that the app's param.sfo lists are mounted, and no list is known here
+    LOG_WARN("The mount of the save data of {} at {} is refused", std::string_view(block.title_id, strnlen(block.title_id, sizeof(block.title_id))),
+        std::string_view(block.mount_point, strnlen(block.mount_point, sizeof(block.mount_point))));
+    return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_NOT_ALLOWED);
 }
 
 EXPORT(int, sceAppMgrSaveDataDataRemove, Ptr<SceAppMgrSaveDataDataDelete> data) {
     TRACY_FUNC(sceAppMgrSaveDataDataRemove, data);
+    if (!data)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
     for (int i = 0; i < data.get(emuenv.mem)->fileNum; i++) {
         const auto file = fs::path(construct_savedata0_path(data.get(emuenv.mem)->files.get(emuenv.mem)[i].dataPath.get(emuenv.mem)));
         if (fs::is_regular_file(file)) {
@@ -616,6 +727,8 @@ EXPORT(int, sceAppMgrSaveDataDataRemove2) {
 
 EXPORT(int, sceAppMgrSaveDataDataSave, Ptr<SceAppMgrSaveDataData> data) {
     TRACY_FUNC(sceAppMgrSaveDataDataSave, data);
+    if (!data)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
     SceUID fd;
 
     for (int i = 0; i < data.get(emuenv.mem)->fileNum; i++) {
@@ -662,9 +775,38 @@ EXPORT(int, sceAppMgrSaveDataGetQuota) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveDataMount) {
-    TRACY_FUNC(sceAppMgrSaveDataMount);
-    return UNIMPLEMENTED();
+// Copies the block of a save data call, which starts with its size
+template <typename T>
+static SceInt32 copy_sized_block(const MemState &mem, Ptr<const T> param, T &block) {
+    if (!param)
+        return SCE_APPMGR_ERROR_INVALID_PARAMETER;
+    SceSize size;
+    if (!copy_from_guest(mem, &size, param.address(), sizeof(size)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    // A size past the block is refused before the block is copied
+    if (size > sizeof(T))
+        return SCE_KERNEL_ERROR_NO_MEMORY;
+    if (size < sizeof(T))
+        return SCE_APPMGR_ERROR_INVALID_PARAMETER;
+    if (!copy_from_guest(mem, &block, param.address(), sizeof(block)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    return 0;
+}
+
+struct SceAppMgrSaveDataMountParam {
+    SceSize size;
+    char unk[0x38];
+};
+static_assert(sizeof(SceAppMgrSaveDataMountParam) == 0x3C);
+
+EXPORT(int, sceAppMgrSaveDataMount, Ptr<const SceAppMgrSaveDataMountParam> param) {
+    TRACY_FUNC(sceAppMgrSaveDataMount, param);
+    SceAppMgrSaveDataMountParam block;
+    if (const SceInt32 error = copy_sized_block(emuenv.mem, param, block); error < 0)
+        return RET_ERROR(error);
+    emuenv.io.device_paths.savedata1 = emuenv.io.device_paths.savedata0;
+    add_mount(emuenv, "savedata1:");
+    return STUBBED("savedata1: is the app's own save data");
 }
 
 EXPORT(int, sceAppMgrSaveDataSlotCreate) {
@@ -717,9 +859,24 @@ EXPORT(int, sceAppMgrSaveDataSlotSetStatus) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveDataUmount) {
-    TRACY_FUNC(sceAppMgrSaveDataUmount);
-    return UNIMPLEMENTED();
+struct SceAppMgrSaveDataUmountParam {
+    SceSize size;
+    SceAppUtilMountPoint mountPoint;
+};
+static_assert(sizeof(SceAppMgrSaveDataUmountParam) == 0x14);
+
+EXPORT(int, sceAppMgrSaveDataUmount, Ptr<const SceAppMgrSaveDataUmountParam> param) {
+    TRACY_FUNC(sceAppMgrSaveDataUmount, param);
+    SceAppMgrSaveDataUmountParam block;
+    if (const SceInt32 error = copy_sized_block(emuenv.mem, param, block); error < 0)
+        return RET_ERROR(error);
+    const auto *name = reinterpret_cast<const char *>(block.mountPoint.data);
+    const std::string_view mount_point(name, strnlen(name, sizeof(block.mountPoint.data)));
+    if (!remove_mount(emuenv, mount_point))
+        return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_NOT_MOUNTED);
+    if (mount_point == "savedata1:")
+        emuenv.io.device_paths.savedata1.clear();
+    return 0;
 }
 
 EXPORT(int, sceAppMgrSendNotificationRequest) {
@@ -812,9 +969,20 @@ EXPORT(int, sceAppMgrTrophyMountById) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrUmount) {
-    TRACY_FUNC(sceAppMgrUmount);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrUmount, Ptr<const char> mountPoint) {
+    TRACY_FUNC(sceAppMgrUmount, mountPoint);
+    if (!mountPoint)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    // A mount point is 16 bytes with its terminator, a longer name is cut
+    std::array<char, 16> name{};
+    const int length = strncpy_from_guest(emuenv.mem, name.data(), mountPoint.address(), static_cast<uint32_t>(name.size()));
+    if (length < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+
+    // The drive's files stay reachable, only the name can be mounted again
+    if (!remove_mount(emuenv, std::string_view(name.data(), std::min<size_t>(length, name.size() - 1))))
+        return RET_ERROR(SCE_APPMGR_ERROR_NOT_MOUNTED);
+    return 0;
 }
 
 EXPORT(int, sceAppMgrUmountByPid) {
@@ -827,31 +995,38 @@ EXPORT(int, sceAppMgrUpdateSaveDataParam) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrWorkDirMount, int mountId, char *mountPoint) {
+EXPORT(int, sceAppMgrWorkDirMount, int mountId, Ptr<char> mountPoint) {
     TRACY_FUNC(sceAppMgrWorkDirMount, mountId, mountPoint);
-    STUBBED("using strcpy");
+    if (!mountPoint)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    std::string_view point;
     switch (mountId) {
     case 0xC8:
-        strcpy(mountPoint, "ur0:temp/sqlite/");
+        point = "ur0:temp/sqlite/";
         break;
     case 0xC9:
-        strcpy(mountPoint, "ur0:temp/attach/");
+        point = "ur0:temp/attach/";
         break;
     case 0xCA:
-        strcpy(mountPoint, "ux0:pspemu/");
+        point = "ux0:pspemu/";
         break;
     case 0xCC:
-        strcpy(mountPoint, "ur0:temp/checkout/");
+        point = "ur0:temp/checkout/";
         break;
     case 0xCE:
-        strcpy(mountPoint, "ur0:temp/webbrowser/");
+        point = "ur0:temp/webbrowser/";
         break;
     default:
         LOG_WARN("Unknown mount id: {}", log_hex(mountId));
-        break;
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
     }
 
-    return 0;
+    if (!copy_to_guest(emuenv.mem, mountPoint.address(), point.data(), static_cast<uint32_t>(point.size() + 1)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    // An unmount of a longer name only has its first 15 characters
+    add_mount(emuenv, point.substr(0, 15));
+    return STUBBED("gives the path instead of a drive");
 }
 
 EXPORT(int, sceAppMgrWorkDirMountById) {

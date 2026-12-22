@@ -21,7 +21,13 @@
 
 enum SceAppMgrErrorCode : uint32_t {
     SCE_APPMGR_ERROR_INVALID_PARAMETER = 0x80800001, //!< Invalid parameter (NULL)
+    SCE_APPMGR_ERROR_NOT_MOUNTED = 0x80800002, //!< Nothing is mounted under this name
+    SCE_APPMGR_ERROR_ALREADY_MOUNTED = 0x80800003, //!< The mount exists, its name is given
+    SCE_APPMGR_ERROR_NO_PERMISSION = 0x80800009, //!< The app may not ask for this
+    SCE_APPMGR_ERROR_SAVEDATA_NOT_ALLOWED = 0x8080000B, //!< The app doesn't list this title's save data
     SCE_APPMGR_ERROR_INVALID_PARAMETER2 = 0x80801000, //!< Invalid parameter (wrong value)
+    SCE_APPMGR_ERROR_UNKNOWN_PARAM_ID = 0x80801042, //!< There is no such integer parameter
+    SCE_APPMGR_ERROR_SAVEDATA_NOT_MOUNTED = 0x80801081, //!< No save data is mounted under this name
     SCE_APPMGR_ERROR_BUSY = 0x80802000, //!< Busy
     SCE_APPMGR_ERROR_STATE = 0x80802013, //!< Invalid state
     SCE_APPMGR_ERROR_APP_PARAM_READ = 0x80802015, //!< The app param was already read
@@ -63,10 +69,10 @@ typedef struct sceAppMgrAppParamGetStringOptParam {
 } sceAppMgrAppParamGetStringOptParam;
 
 DECL_EXPORT(SceInt32, __sceAppMgrGetAppState, Ptr<SceAppMgrAppState> appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion);
-DECL_EXPORT(SceInt32, _sceAppMgrAppParamGetString, int pid, int param, char *string, sceAppMgrAppParamGetStringOptParam *optParam);
-DECL_EXPORT(SceInt32, _sceAppMgrGetAppParam, char *param);
-DECL_EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam);
-DECL_EXPORT(SceInt32, _sceAppMgrMmsMount, SceInt32 id, char *mount_point);
+DECL_EXPORT(SceInt32, _sceAppMgrGetAppParam, Ptr<char> param);
+DECL_EXPORT(SceInt32, _sceAppMgrLoadExec, Ptr<const char> appPath, Ptr<const Ptr<const char>> argv, Ptr<const SceAppMgrLoadExecOptParam> optParam);
+DECL_EXPORT(SceInt32, _sceAppMgrMmsMount, SceInt32 id, Ptr<char> mount_point);
+DECL_EXPORT(int, _sceAppMgrReceiveSystemEvent, Ptr<SceAppMgrSystemEvent> systemEvent);
 
-SceInt32 __sceAppMgrGetAppState(Ptr<SceAppMgrAppState> appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion);
-SceInt32 _sceAppMgrLoadExec(const char *appPath, char *const argv[], const SceAppMgrLoadExecOptParam *optParam);
+// Reads a string of the app's param.sfo into the size bytes at string
+SceInt32 app_param_get_string(EmuEnvState &emuenv, const char *export_name, int pid, int param, Ptr<char> string, SceSize size);

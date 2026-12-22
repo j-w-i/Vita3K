@@ -2315,7 +2315,6 @@ EXPORT(SceUID, sceKernelGetMsgPipeCreatorId, Ptr<const char> pName) {
 
 EXPORT(int, sceKernelGetProcessId) {
     TRACY_FUNC(sceKernelGetProcessId);
-    STUBBED("pid: 1");
     return PROCESS_ID;
 }
 

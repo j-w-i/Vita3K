@@ -19,4 +19,7 @@
 
 #include <module/module.h>
 
-DECL_EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, SceChar8 *buf, SceSize bufSize);
+#include <string>
+
+// The name of the user, at most 16 characters
+std::string system_user_name(const EmuEnvState &emuenv);

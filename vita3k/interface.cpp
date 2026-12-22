@@ -20,6 +20,7 @@
 
 #include "module/load_module.h"
 
+#include <app/state.h>
 #include <cheat/functions.h>
 #include <config/state.h>
 #include <ctime>
@@ -595,6 +596,7 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
     LOG_INFO("Category: {}", emuenv.app_info.app_category);
 
     init_device_paths(emuenv.io);
+    emuenv.app.guest.reset();
     init_savedata_app_path(emuenv.io, emuenv.vita_fs_path);
 
     // Load param.sfo

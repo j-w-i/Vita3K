@@ -17,9 +17,11 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -71,9 +73,27 @@ struct AppsListState {
     mutable std::mutex mutex;
 };
 
+// What the running app has set up through SceAppMgr and SceAppUtil
+struct GuestAppState {
+    // sceAppUtilInit was called with no sceAppUtilShutdown since
+    std::atomic<bool> app_util_initialized{ false };
+
+    // The mount points that sceAppMgrUmount takes, with their colon
+    std::mutex mounts_mutex;
+    std::set<std::string, std::less<>> mounts;
+
+    void reset() {
+        app_util_initialized = false;
+        const std::lock_guard<std::mutex> lock(mounts_mutex);
+        // The drives an app starts with
+        mounts = { "app0:", "savedata0:", "addcont0:" };
+    }
+};
+
 } // namespace app
 
 struct AppState {
+    app::GuestAppState guest;
     app::AppsListState apps_list;
     app::UserListState user_list;
 };

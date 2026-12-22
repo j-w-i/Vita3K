@@ -24,6 +24,10 @@
 #include <renderer/state.h>
 #include <util/tracy.h>
 
+#include <algorithm>
+#include <array>
+#include <cstring>
+
 TRACY_MODULE_NAME(SceAppMgr);
 
 EXPORT(SceInt32, __sceAppMgrGetAppState, Ptr<SceAppMgrAppState> appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
@@ -84,36 +88,60 @@ EXPORT(int, _sceAppMgrAppParamGetInt) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, _sceAppMgrAppParamGetString, int pid, int param, char *string, sceAppMgrAppParamGetStringOptParam *optParam) {
-    TRACY_FUNC(_sceAppMgrAppParamGetString, pid, param, string, optParam);
+// The bytes the output buffer of a string parameter needs at least, 0 for an ID that is no string
+static SceSize app_param_min_size(const int param) {
+    switch (param) {
+    case 6: // Content ID
+    case 100: // The content ID the app may set
+        return 0x30;
+    case 7: // NP communication ID
+        return 0xD;
+    case 8: // Category
+        return 4;
+    case 9: // Title
+    case 101: // The title the app may set
+        return 0x80;
+    case 10: // Short title
+        return 0x34;
+    case 12: // Title ID
+        return 0xA;
+    default:
+        return 0;
+    }
+}
+
+SceInt32 app_param_get_string(EmuEnvState &emuenv, const char *export_name, int pid, int param, Ptr<char> string, SceSize size) {
     if (!string)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
 
-    if (param == 100) {
-        param = 6;
-        STUBBED("Use global CONTENT_ID"); // Application can set this parameter via _sceAppMgrAppParamSetString
-    } else if (param == 0x65) {
-        param = 9;
-        STUBBED("Use global TITLE"); // Application can set this parameter via _sceAppMgrAppParamSetString
-    }
-
-    if ((param < 6) || (param > 0xe))
+    const SceSize min_size = app_param_min_size(param);
+    if (min_size == 0 || size < min_size)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER2);
 
-    std::string res;
-    if (!sfo::get_data_by_id(res, emuenv.sfo_handle, param))
-        return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
-    else {
-        uint32_t size = optParam->size;
-        if (size > 400)
-            size = 400;
+    // The overrides give the param.sfo value as long as the app doesn't set them
+    if (param == 100)
+        param = 6;
+    else if (param == 101)
+        param = 9;
 
-        if (res.size() >= size)
-            return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER2);
+    // A parameter the param.sfo lacks is an empty string
+    std::string value;
+    sfo::get_data_by_id(value, emuenv.sfo_handle, param);
+    constexpr SceSize max_size = 0x400;
+    value.resize(std::min<size_t>(strnlen(value.data(), value.size()), std::min(size, max_size) - 1));
 
-        res.copy(string, size);
-        return 0;
-    }
+    // Only the string and its terminator are written
+    if (!copy_to_guest(emuenv.mem, string.address(), value.c_str(), static_cast<uint32_t>(value.size() + 1)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return 0;
+}
+
+EXPORT(SceInt32, _sceAppMgrAppParamGetString, int pid, int param, Ptr<char> string, Ptr<const sceAppMgrAppParamGetStringOptParam> optParam) {
+    TRACY_FUNC(_sceAppMgrAppParamGetString, pid, param, string, optParam);
+    sceAppMgrAppParamGetStringOptParam opt;
+    if (!copy_from_guest(emuenv.mem, &opt, optParam.address(), sizeof(opt)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return app_param_get_string(emuenv, export_name, pid, param, string, opt.size);
 }
 
 EXPORT(int, _sceAppMgrAppParamSetString) {
@@ -204,19 +232,17 @@ EXPORT(int, _sceAppMgrGetAppMgrState) {
 // The size sceAppMgrGetAppParam writes at most, without a terminator if the URI fills it
 constexpr size_t APP_PARAM_SIZE = 1024;
 
-EXPORT(SceInt32, _sceAppMgrGetAppParam, char *param) {
+EXPORT(SceInt32, _sceAppMgrGetAppParam, Ptr<char> param) {
     TRACY_FUNC(_sceAppMgrGetAppParam, param);
     if (!param)
         return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
 
     // Only the first call gets the launch URI, the ones after it get an empty string
     const std::optional<std::string> uri = emuenv.take_launch_uri();
-    if (!uri) {
-        param[0] = '\0';
-        return SCE_APPMGR_ERROR_APP_PARAM_READ;
-    }
-    memcpy(param, uri->c_str(), std::min(uri->size() + 1, APP_PARAM_SIZE));
-    return 0;
+    const std::string value = uri.value_or(std::string{});
+    if (!copy_to_guest(emuenv.mem, param.address(), value.c_str(), static_cast<uint32_t>(std::min(value.size() + 1, APP_PARAM_SIZE))))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return uri ? 0 : SCE_APPMGR_ERROR_APP_PARAM_READ;
 }
 
 EXPORT(int, _sceAppMgrGetAppParam2) {
@@ -429,43 +455,73 @@ EXPORT(int, _sceAppMgrLaunchVideoStreamingApp) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
+// The file that a sceAppMgrLoadExec path names in the app's directory, or null for a path it refuses
+static std::optional<std::string> parse_exec_path(std::string_view path) {
+    constexpr std::string_view device = "app0:";
+    if (!path.starts_with(device))
+        return std::nullopt;
+    path.remove_prefix(device.size());
+    if (path.starts_with('/'))
+        path.remove_prefix(1);
+    if (path.empty() || path.starts_with('/') || path.find_first_of(":\\") != std::string_view::npos)
+        return std::nullopt;
+    // The host path can't leave the app's directory
+    std::string exec_path = device::normalize_path(path);
+    if (exec_path.empty())
+        return std::nullopt;
+    return exec_path;
+}
+
+EXPORT(SceInt32, _sceAppMgrLoadExec, Ptr<const char> appPath, Ptr<const Ptr<const char>> argv, Ptr<const SceAppMgrLoadExecOptParam> optParam) {
     TRACY_FUNC(_sceAppMgrLoadExec, appPath, argv, optParam);
+    if (!appPath)
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
     if (optParam)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
 
-    // Create exec path, which can't leave the app's folder
-    auto exec_path = device::normalize_path(appPath);
-    if (exec_path.contains("app0:/"))
-        exec_path.erase(0, 6);
-    else
-        exec_path.erase(0, 5);
+    std::array<char, 0x124> path{};
+    const int path_length = strncpy_from_guest(emuenv.mem, path.data(), appPath.address(), static_cast<uint32_t>(path.size()));
+    if (path_length < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (path_length == static_cast<int>(path.size()))
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
 
-    LOG_INFO("sceAppMgrLoadExec run self: {}", appPath);
+    std::optional<std::string> exec_path = parse_exec_path({ path.data(), static_cast<size_t>(path_length) });
+    if (!exec_path)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
+
+    LOG_INFO("sceAppMgrLoadExec run self: {}", path.data());
 
     // Load exec executable
     vfs::FileBuffer exec_buffer;
-    if (vfs::read_app_file(exec_buffer, emuenv.vita_fs_path, emuenv.io.app_path, exec_path)) {
-        std::vector<std::string> exec_argv;
-        if (argv && argv->get(emuenv.mem)) {
-            size_t args = 0;
-            for (auto i = 0; argv[i]; i++) {
-                const char *arg = argv[i].get(emuenv.mem);
-                LOG_INFO("sceAppMgrLoadExec run with argument at {}: {}", i, arg);
-                args += strlen(arg);
-                exec_argv.emplace_back(arg);
-            }
+    if (!vfs::read_app_file(exec_buffer, emuenv.vita_fs_path, emuenv.io.app_path, *exec_path))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
 
-            if (args > 1024)
+    constexpr size_t max_args_size = 1024;
+    std::vector<std::string> exec_argv;
+    if (argv) {
+        size_t args_size = 0;
+        for (uint32_t i = 0;; i++) {
+            Ptr<const char> arg;
+            if (!copy_from_guest(emuenv.mem, &arg, argv.address() + i * sizeof(arg), sizeof(arg)))
+                return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+            if (!arg)
+                break;
+            std::array<char, max_args_size + 1> text;
+            const int length = strncpy_from_guest(emuenv.mem, text.data(), arg.address(), static_cast<uint32_t>(text.size()));
+            if (length < 0)
+                return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+            args_size += length;
+            if (args_size > max_args_size || i >= max_args_size)
                 return RET_ERROR(SCE_APPMGR_ERROR_TOO_LONG_ARGV);
+            exec_argv.emplace_back(text.data(), length);
+            LOG_INFO("sceAppMgrLoadExec run with argument at {}: {}", i, exec_argv.back());
         }
-
-        emuenv.kernel.request_process_exit(0, AppLaunchRequest{ .app_path = emuenv.io.app_path, .self_path = std::move(exec_path), .argv = std::move(exec_argv), .reason = AppLaunchReason::LoadExec });
-
-        return SCE_KERNEL_OK;
     }
 
-    return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
+    emuenv.kernel.request_process_exit(0, AppLaunchRequest{ .app_path = emuenv.io.app_path, .self_path = std::move(*exec_path), .argv = std::move(exec_argv), .reason = AppLaunchReason::LoadExec });
+
+    return SCE_KERNEL_OK;
 }
 
 EXPORT(int, _sceAppMgrLoadSaveDataSystemFile) {
@@ -483,24 +539,30 @@ EXPORT(int, _sceAppMgrLoopBackMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, _sceAppMgrMmsMount, SceInt32 id, char *mount_point) {
+EXPORT(SceInt32, _sceAppMgrMmsMount, SceInt32 id, Ptr<char> mount_point) {
     TRACY_FUNC(_sceAppMgrMmsMount, id, mount_point);
+    if (!mount_point)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    std::string_view point;
     switch (id) {
     case 0x190:
-        strcpy(mount_point, "ux0:mms/photo");
+        point = "ux0:mms/photo";
         break;
     case 0x191:
-        strcpy(mount_point, "ux0:mms/music");
+        point = "ux0:mms/music";
         break;
     case 0x192:
-        strcpy(mount_point, "ux0:mms/video");
+        point = "ux0:mms/video";
         break;
     default:
         LOG_ERROR("Unknown id: {}", log_hex(id));
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
     }
 
-    return STUBBED("using strcpy");
+    if (!copy_to_guest(emuenv.mem, mount_point.address(), point.data(), static_cast<uint32_t>(point.size() + 1)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return STUBBED("gives the path instead of a drive");
 }
 
 EXPORT(int, _sceAppMgrOverwriteLaunchParamForShell) {
@@ -558,10 +620,16 @@ EXPORT(int, _sceAppMgrReceiveShellEvent) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrReceiveSystemEvent, SceAppMgrSystemEvent *systemEvent) {
+EXPORT(int, _sceAppMgrReceiveSystemEvent, Ptr<SceAppMgrSystemEvent> systemEvent) {
     TRACY_FUNC(_sceAppMgrReceiveSystemEvent, systemEvent);
-    systemEvent->systemEvent = SCE_APPMGR_SYSTEMEVENT_ON_RESUME;
-    return UNIMPLEMENTED();
+    if (!systemEvent)
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
+
+    // No system event is ever queued, so the event is cleared and the call says there is none
+    const SceAppMgrSystemEvent event{};
+    if (!copy_to_guest(emuenv.mem, systemEvent.address(), &event, sizeof(event)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return SCE_APPMGR_ERROR_STATE;
 }
 
 EXPORT(int, _sceAppMgrSaveDataAddMount) {
