@@ -19,7 +19,9 @@
 
 #include <mem/util.h> // Address.
 
+#include <array>
 #include <cstdint>
+#include <optional>
 
 namespace Dynarmic::A32 {
 class IREmitter;
@@ -29,13 +31,32 @@ class IREmitter;
 // ArmDynarmicCallback translates before Dynarmic reads the instruction
 namespace translate {
 
-// Host code that a block calls before an exclusive access, with user, the address and the size in
-// bytes. It faults if the address isn't a multiple of the size.
-using CheckAlignment = void (*)(uint64_t user, uint64_t address, uint64_t size);
+// Host code that the blocks call, each with user first
+struct Hooks {
+    uint64_t user;
+    // Called before an exclusive access with the address and the size in bytes. It faults if the address
+    // isn't a multiple of the size.
+    void (*check_alignment)(uint64_t user, uint64_t address, uint64_t size);
+    // Called before each instruction that is translated here, with its address and whether it is a Thumb
+    // one, or null
+    void (*trace)(uint64_t user, uint64_t address, uint64_t is_thumb);
+};
 
 // Handles instruction, the one at the emitter's location. A 32-bit Thumb instruction has its first
 // halfword in the high bits. Returns true if Dynarmic goes on with the instruction, after code that
 // may have been emitted here, or false if this translated it and ended the block.
-bool instruction(uint32_t instruction, bool thumb, Dynarmic::A32::IREmitter &ir, CheckAlignment check_alignment, uint64_t user);
+bool instruction(uint32_t instruction, bool thumb, Dynarmic::A32::IREmitter &ir, const Hooks &hooks);
+
+// A base register and its value
+struct BaseValue {
+    uint8_t reg;
+    uint32_t value;
+};
+
+// Dynarmic writes the address back to the base register of some loads and stores before the access, where
+// a Vita leaves the register alone when the access faults. Gives the value from before instruction, whose
+// access to fault_address faulted, or nothing when the base has it still. The registers and the carry flag
+// are the ones after the fault. A Thumb instruction is like the one instruction() takes.
+std::optional<BaseValue> base_before_fault(uint32_t instruction, bool thumb, const std::array<uint32_t, 16> &regs, bool carry, uint32_t fault_address);
 
 } // namespace translate

@@ -166,11 +166,20 @@ public:
     bool PreCodeReadHook(bool is_thumb, Dynarmic::A32::VAddr pc, Dynarmic::A32::IREmitter &ir) override {
         // Dynarmic handles a fetch that fails
         const std::optional<uint32_t> instruction = read_instruction(is_thumb, pc);
-        return !instruction || translate::instruction(*instruction, is_thumb, ir, &CheckAlignment, reinterpret_cast<uint64_t>(this));
+        return !instruction || translate::instruction(*instruction, is_thumb, ir, { reinterpret_cast<uint64_t>(this), &CheckAlignment, cpu.log_code ? &TraceInstruction : nullptr });
     }
 
     void PreCodeTranslationHook(bool is_thumb, Dynarmic::A32::VAddr pc, Dynarmic::A32::IREmitter &ir) override {
-        if (cpu.log_code) {
+        // Dynarmic only starts a conditional instruction in an empty block, so a call before one would
+        // come again and again. The condition is the one of the IT block, or the top bits in ARM code,
+        // where 0xF is none.
+        const auto is_conditional = [&] {
+            if (is_thumb)
+                return ir.current_location.IT().Cond() != Dynarmic::IR::Cond::AL;
+            const std::optional<uint32_t> instruction = read_instruction(false, pc);
+            return instruction && *instruction >> 28 < 0xE;
+        };
+        if (cpu.log_code && !is_conditional()) {
             ir.CallHostFunction(&TraceInstruction, ir.Imm64(reinterpret_cast<uint64_t>(this)), ir.Imm64(pc), ir.Imm64(is_thumb));
         }
     }
@@ -183,6 +192,17 @@ public:
         }
         // The JIT checks for a memory abort right after an access, if it is set up to
         cpu.jit->HaltExecution(cpu.precise_faults && fault == GuestFault::data_abort ? HALT_FAULT | Dynarmic::HaltReason::MemoryAbort : HALT_FAULT);
+    }
+
+    // Puts the base register of the instruction whose access faulted back to its value before it
+    void undo_write_back() {
+        const uint32_t cpsr = cpu.get_cpsr();
+        const bool thumb = cpsr & arm::CPSR_T;
+        const std::optional<uint32_t> instruction = read_instruction(thumb, cpu.get_pc());
+        if (!instruction)
+            return;
+        if (const auto base = translate::base_before_fault(*instruction, thumb, cpu.jit->Regs(), cpsr & arm::CPSR_C, cpu.fault_address))
+            cpu.set_reg(base->reg, base->value);
     }
 
     // Logs the access to addr and stops the guest code with a data abort
@@ -393,6 +413,16 @@ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
     config.optimizations = cpu_opt ? Dynarmic::all_safe_optimizations : Dynarmic::no_optimizations;
     config.enable_cycle_counting = false;
     config.check_halt_on_memory_access = precise_faults;
+    if (precise_faults) {
+        // It drops a write to a register that a later one in the block replaces, also when an access
+        // between them faults. The x64 backend leaves it out by itself.
+        config.optimizations &= ~Dynarmic::OptimizationFlag::GetSetElimination;
+#if defined(__aarch64__) || defined(_M_ARM64)
+        // Only the slow path of an inline access checks for a fault there, not the plain callback that an
+        // access gets once it faulted
+        config.recompile_on_fastmem_failure = false;
+#endif
+    }
 
     return std::make_unique<Dynarmic::A32::Jit>(config);
 }
@@ -425,8 +455,11 @@ GuestExit DynarmicCPU::run(RunMode mode) {
     }
     // The NID is the word after the SVC and its return instruction. A stepped SVC reports the debugger stop with it.
     // A fault comes first, since the code up to an import ran on with the access left out
-    if (Dynarmic::Has(reason, HALT_FAULT))
+    if (Dynarmic::Has(reason, HALT_FAULT)) {
+        if (precise_faults && fault == GuestFault::data_abort)
+            cb->undo_write_back();
         return { GuestExit::Kind::fault, fault_address, false, std::exchange(fault, GuestFault::none) };
+    }
     if (Dynarmic::Has(reason, HALT_IMPORT)) {
         const uint32_t pc = get_pc();
         const uint32_t nid = *Ptr<uint32_t>(import_returns ? pc : pc + arm::ARM_INSTRUCTION_SIZE).get(mem);

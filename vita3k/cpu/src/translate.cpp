@@ -26,6 +26,7 @@
 #include <dynarmic/ir/cond.h>
 #include <dynarmic/ir/terminal.h>
 
+#include <bit>
 #include <optional>
 
 namespace translate {
@@ -266,8 +267,13 @@ void end_block(IREmitter &ir, uint32_t instruction_size) {
 
 } // namespace
 
-bool instruction(uint32_t instruction, bool thumb, IREmitter &ir, CheckAlignment check_alignment, uint64_t user) {
+bool instruction(uint32_t instruction, bool thumb, IREmitter &ir, const Hooks &hooks) {
+    const auto trace = [&] {
+        if (hooks.trace)
+            ir.CallHostFunction(hooks.trace, ir.Imm64(hooks.user), ir.Imm64(ir.current_location.PC()), ir.Imm64(thumb));
+    };
     if (is_hint(instruction, thumb)) {
+        trace();
         end_block(ir, thumb && !arm::is_thumb32(instruction) ? sizeof(uint16_t) : INSTRUCTION_SIZE);
         return false;
     }
@@ -294,14 +300,17 @@ bool instruction(uint32_t instruction, bool thumb, IREmitter &ir, CheckAlignment
         ir.block.SetCondition(cond);
         ir.block.SetConditionFailedLocation(ir.current_location.AdvancePC(INSTRUCTION_SIZE).AdvanceIT());
     }
+    // Dynarmic translates the rest of an exclusive access without a new block, and its hook traces it
+    const bool dynarmic_goes_on = exclusive && cond == Cond::AL && !exclusive->status_overlaps();
+    if (!dynarmic_goes_on)
+        trace();
     if (exclusive) {
         IR::U32 address = ir.GetRegister(exclusive->address);
         if (exclusive->offset != 0)
             address = ir.Add(address, ir.Imm32(exclusive->offset));
         if (exclusive->size > 1)
-            ir.CallHostFunction(check_alignment, ir.Imm64(user), ir.ZeroExtendWordToLong(address), ir.Imm64(exclusive->size));
-        // Dynarmic translates the rest of the instruction without a new block
-        if (cond == Cond::AL && !exclusive->status_overlaps())
+            ir.CallHostFunction(hooks.check_alignment, ir.Imm64(hooks.user), ir.ZeroExtendWordToLong(address), ir.Imm64(exclusive->size));
+        if (dynarmic_goes_on)
             return true;
         emit(*exclusive, address, ir);
     } else {
@@ -309,6 +318,67 @@ bool instruction(uint32_t instruction, bool thumb, IREmitter &ir, CheckAlignment
     }
     end_block(ir, INSTRUCTION_SIZE);
     return false;
+}
+
+std::optional<BaseValue> base_before_fault(uint32_t instruction, bool thumb, const std::array<uint32_t, 16> &regs, bool carry, uint32_t fault_address) {
+    const uint32_t base = bits(instruction, 16, 4);
+    const bool pre_index = bit(instruction, 24);
+    const bool up = bit(instruction, 23);
+    const bool write_back_bit = bit(instruction, 21);
+    if (base == 15 || (!thumb && instruction >> 28 == 0xF))
+        return std::nullopt;
+
+    // VLDM, VSTM, VPUSH and VPOP, the same in Thumb code: cccc 110P UDWL nnnn dddd 101s iiii iiii
+    if (matches(instruction, 0x0E000E00, 0x0C000A00) && (!thumb || instruction >> 28 == 0xE)) {
+        if (!write_back_bit || pre_index == up)
+            return std::nullopt;
+        const uint32_t size = bits(instruction, 0, 8) * 4;
+        const uint32_t before = up ? regs[base] - size : regs[base] + size;
+        // Any of the words can be the one that faulted
+        if (fault_address - (up ? before : regs[base]) >= size)
+            return std::nullopt;
+        return BaseValue{ static_cast<uint8_t>(base), before };
+    }
+
+    // The other Thumb instructions write back after the access, and so do the ones that instruction()
+    // translates, which have one register for the base and the value
+    if (thumb || (pre_index && !write_back_bit) || base == bits(instruction, 12, 4))
+        return std::nullopt;
+    const uint32_t offset_reg = bits(instruction, 0, 4);
+    const uint32_t reg_value = regs[offset_reg];
+    bool is_reg = false;
+    uint32_t offset = 0;
+    if (matches(instruction, 0x0E000000, 0x04000000)) {
+        // A word or a byte with an offset in the instruction
+        offset = bits(instruction, 0, 12);
+    } else if (matches(instruction, 0x0E000010, 0x06000000)) {
+        // The same with an offset in a register
+        is_reg = true;
+        const uint32_t shift = bits(instruction, 7, 5);
+        switch (bits(instruction, 5, 2)) {
+        case 0: offset = reg_value << shift; break;
+        case 1: offset = shift ? reg_value >> shift : 0; break;
+        case 2: offset = static_cast<uint32_t>(static_cast<int32_t>(reg_value) >> (shift ? shift : 31)); break;
+        // A rotation by 0 is one by a bit through the carry
+        default: offset = shift ? std::rotr(reg_value, static_cast<int>(shift)) : static_cast<uint32_t>(carry) << 31 | reg_value >> 1; break;
+        }
+    } else if (matches(instruction, 0x0E000090, 0x00000090) && bits(instruction, 5, 2) != 0) {
+        // A halfword, a doubleword or a signed byte
+        is_reg = !bit(instruction, 22);
+        offset = is_reg ? reg_value : bits(instruction, 8, 4) << 4 | bits(instruction, 0, 4);
+    } else {
+        return std::nullopt;
+    }
+    uint32_t before = up ? regs[base] - offset : regs[base] + offset;
+    if (is_reg && offset_reg == base) {
+        // The offset is lost with the old base, but an access before the write back was at the base
+        if (pre_index)
+            return std::nullopt;
+        before = fault_address;
+    }
+    if (fault_address != (pre_index ? regs[base] : before))
+        return std::nullopt;
+    return BaseValue{ static_cast<uint8_t>(base), before };
 }
 
 } // namespace translate

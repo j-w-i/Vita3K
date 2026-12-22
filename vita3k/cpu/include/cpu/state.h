@@ -147,8 +147,10 @@ private:
     const Address addr;
 };
 
-// With precise_faults, guest code stops at the instruction that faults, so that it can run again. It
-// costs a check after each memory access that isn't a plain host access.
+// With precise_faults, guest code stops at the instruction that faults, so that it can run again. The JIT
+// then keeps every write to a guest register, where it else leaves out the ones that nothing in the block
+// reads, so all of the guest code gets slower. It also checks for a fault after each memory access that
+// isn't a plain host access.
 CPUStatePtr init_cpu(bool cpu_opt, bool precise_faults, SceUID thread_id, std::size_t processor_id, MemState &mem);
 
 // The CPU state running on this host thread, for signal handlers
