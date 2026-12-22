@@ -312,6 +312,8 @@ EXPORT(SceInt, sceHttpCreateConnectionWithURL, SceInt tmplId, const char *url, S
         return connId;
     }
 
+    // The callbacks took a core again
+    ThreadState::release_core();
     ret = connect(sockfd, result->ai_addr, result->ai_addrlen);
     if (ret < 0) {
         LOG_ERROR("connect({},...) = {}, errno={}({})", sockfd, ret, errno, strerror(errno));
