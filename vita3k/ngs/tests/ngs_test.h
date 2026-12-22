@@ -69,7 +69,7 @@ public:
             task(thread.id);
             return 0u;
         };
-        auto created = kernel.create_thread(mem, "ngs", entry, SCE_KERNEL_DEFAULT_PRIORITY, 0, KiB(64), 0);
+        auto created = kernel.create_thread(mem, "ngs", entry, SCE_KERNEL_DEFAULT_PRIORITY, 0, KiB(64), 0, ObjectOwner::system);
         ASSERT_TRUE(created.has_value());
         update_thread = *created;
     }
