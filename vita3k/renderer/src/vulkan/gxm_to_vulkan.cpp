@@ -18,7 +18,12 @@
 #include <renderer/vulkan/gxm_to_vulkan.h>
 
 #include <gxm/functions.h>
+#include <util/align.h>
 #include <util/log.h>
+
+#include <vulkan/vulkan_format_traits.hpp>
+
+#include <algorithm>
 
 namespace renderer::vulkan {
 
@@ -974,6 +979,32 @@ vk::Filter translate_filter(SceGxmTextureFilter src) {
         LOG_ERROR("Unknown texture filter {}", log_hex(src));
         return vk::Filter::eNearest;
     }
+}
+
+uint32_t get_staging_size(const SceGxmTexture &texture, const vk::Format vk_format, const uint32_t mip_count) {
+    const SceGxmTextureBaseFormat base_format = gxm::get_base_format(gxm::get_format(texture));
+    // we only want an upper bound, it doesn't matter if because of some conversions we later get the width instead of the stride
+    uint32_t stride = next_power_of_two(gxm::get_width(texture));
+    uint32_t height = next_power_of_two(gxm::get_height(texture));
+
+    if (texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+        uint32_t pixels_per_stride = gxm::get_stride_in_bytes(texture) / ((gxm::bits_per_pixel(base_format) + 7) / 8);
+        if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_P4 || gxm::is_etc_format(base_format))
+            // 4 bits per pixel
+            pixels_per_stride *= 2;
+        stride = std::max(stride, pixels_per_stride);
+    }
+
+    const auto block_extent = vk::blockExtent(vk_format);
+    uint32_t size = 0;
+    for (uint32_t mip = 0; mip < mip_count; mip++) {
+        // the texture cache aligns the stride of tiled and YUV420 textures to 32 pixels, and to less for the others
+        const uint32_t mip_stride = align(std::max(stride >> mip, 1U), 32);
+        const uint32_t mip_height = std::max(height >> mip, 1U);
+        size += (mip_stride + block_extent[0] - 1) / block_extent[0] * ((mip_height + block_extent[1] - 1) / block_extent[1]) * vk::blockSize(vk_format);
+    }
+
+    return size;
 }
 } // namespace texture
 } // namespace renderer::vulkan

@@ -52,6 +52,8 @@ vk::Format translate_format(SceGxmTextureBaseFormat base_format);
 vk::ComponentMapping translate_swizzle(SceGxmTextureFormat format);
 vk::SamplerAddressMode translate_address_mode(SceGxmTextureAddrMode src);
 vk::Filter translate_filter(SceGxmTextureFilter src);
+// Upper bound of the size of what the texture cache uploads for one face, in the format of its image
+uint32_t get_staging_size(const SceGxmTexture &texture, vk::Format vk_format, uint32_t mip_count);
 } // namespace texture
 
 } // namespace renderer::vulkan

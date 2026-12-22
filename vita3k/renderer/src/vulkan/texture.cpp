@@ -362,23 +362,6 @@ static vk::Format bcn_to_rgba8(const vk::Format format) {
     }
 }
 
-// get an upper bound on the amount of memory needed to upload this texture
-// the bound is only for one face and the base mip
-static uint32_t get_image_memory_upper_bound(const SceGxmTexture &gxm_texture, const vk::Format vk_format, const SceGxmTextureBaseFormat base_format) {
-    // we only want an upper bound, it doesn't matter if because of some conversions we later get the width instead of the stride
-    // aligning to 8 takes care of the default stride values
-    uint32_t stride = std::max(next_power_of_two(gxm::get_width(gxm_texture)), 8U);
-    uint32_t height = std::max(next_power_of_two(gxm::get_height(gxm_texture)), 8U);
-
-    if (gxm_texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
-        const uint32_t bpp = (gxm::bits_per_pixel(base_format) + 7) / 8;
-        // the max is to handle the case of P4 textures
-        stride = std::max<uint32_t>(stride, gxm::get_stride_in_bytes(gxm_texture) / bpp);
-    }
-
-    return ((stride * height) / vk::texelsPerBlock(vk_format)) * vk::blockSize(vk_format);
-}
-
 void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     const SceGxmTextureFormat format = gxm::get_format(gxm_texture);
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
@@ -407,14 +390,7 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 
     current_texture->mip_count = mip_count;
     current_texture->is_cube = is_cube;
-    uint32_t memory_needed = get_image_memory_upper_bound(gxm_texture, vk_format, base_format);
-    if (mip_count > 1)
-        // using mips, the overall memory needed will be 4/3 of the base memory
-        // round up to 3/2
-        memory_needed += memory_needed / 2;
-    if (mip_count > 1 && vk::texelsPerBlock(vk_format) > 1)
-        // the smallest mips still take one whole block, which the estimate above does not cover for small textures
-        memory_needed += 2 * vk::blockSize(vk_format);
+    uint32_t memory_needed = texture::get_staging_size(gxm_texture, vk_format, mip_count);
     if (is_cube)
         memory_needed *= 6;
     current_texture->memory_needed = align(memory_needed, 16);

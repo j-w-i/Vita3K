@@ -292,6 +292,57 @@ TEST_F(TextureUploadTest, arbitrary_mips_use_the_halved_layout) {
     }
 }
 
+TEST_F(TextureUploadTest, vulkan_staging_size_holds_every_upload) {
+    cache.support_dxt = true;
+    constexpr std::array formats = { SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, SCE_GXM_TEXTURE_FORMAT_U8_R111, SCE_GXM_TEXTURE_FORMAT_U2F10F10F10_ABGR,
+        SCE_GXM_TEXTURE_FORMAT_P4_ABGR, SCE_GXM_TEXTURE_FORMAT_P8_ABGR, SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR, SCE_GXM_TEXTURE_FORMAT_YUV420P2_CSC0,
+        SCE_GXM_TEXTURE_FORMAT_YUV420P3_CSC0, SCE_GXM_TEXTURE_FORMAT_YUYV422_CSC0 };
+    constexpr std::array types = { SCE_GXM_TEXTURE_LINEAR, SCE_GXM_TEXTURE_TILED, SCE_GXM_TEXTURE_SWIZZLED, SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY };
+    // the first one stands for a texture without a mip chain
+    for (const uint32_t mip_count : { 0, 1, 7 }) {
+        for (const SceGxmTextureFormat format : formats) {
+            for (const SceGxmTextureType type : types) {
+                const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
+                if (gxm::is_yuv_format(base_format) && type != SCE_GXM_TEXTURE_LINEAR)
+                    continue;
+                for (const uint32_t width : { 2, 8, 10, 16, 20, 32, 36, 100, 128 }) {
+                    for (const uint32_t height : { 2, 8, 16, 34, 64 }) {
+                        if (type == SCE_GXM_TEXTURE_SWIZZLED && !(std::has_single_bit(width) && std::has_single_bit(height)))
+                            continue;
+                        SceGxmTexture gxm_texture = texture(format, type, width, height, mip_count);
+                        gxm_texture.palette_addr = block >> 6;
+                        upload(gxm_texture);
+                        size_t uploaded = 0;
+                        for (const Upload &level : cache.uploads)
+                            uploaded += level.pixels.size();
+                        EXPECT_LE(uploaded, vulkan::texture::get_staging_size(gxm_texture, vulkan::texture::translate_format(cache.uploads[0].format), static_cast<uint32_t>(cache.uploads.size())))
+                            << std::hex << format << ' ' << type << std::dec << ' ' << width << 'x' << height << ", " << cache.uploads.size() << " levels";
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_F(TextureUploadTest, vulkan_staging_size_holds_strided_textures) {
+    for (const SceGxmTextureFormat format : { SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, SCE_GXM_TEXTURE_FORMAT_P4_ABGR, SCE_GXM_TEXTURE_FORMAT_YUV420P3_CSC0 }) {
+        for (const uint32_t stride : { 8, 24, 64, 72, 400 }) {
+            SceGxmTexture gxm_texture = texture(format, SCE_GXM_TEXTURE_LINEAR_STRIDED, 4, 16);
+            gxm_texture.palette_addr = block >> 6;
+            // the stride is held by fields these textures have no other use for
+            const uint32_t words = stride / 4 - 1;
+            gxm_texture.mip_filter = words & 1;
+            gxm_texture.min_filter = (words >> 1) & 3;
+            gxm_texture.mip_count = (words >> 3) & 0xF;
+            gxm_texture.lod_bias = (words >> 7) & 0x3F;
+            ASSERT_EQ(gxm::get_stride_in_bytes(gxm_texture), stride);
+            const Upload &result = upload(gxm_texture);
+            EXPECT_LE(result.pixels.size(), vulkan::texture::get_staging_size(gxm_texture, vulkan::texture::translate_format(result.format), 1))
+                << std::hex << format << std::dec << ' ' << stride;
+        }
+    }
+}
+
 // The first color is lower than the second one, which selects the mode with 3 colors and transparency only in BC1
 constexpr std::array<uint8_t, 8> reversed_color_block = { 0x00, 0x00, 0xFF, 0xFF, 0b11100100, 0b11100100, 0b11100100, 0b11100100 };
 
