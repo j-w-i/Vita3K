@@ -16,16 +16,16 @@ app_memory_blocks               fail     # what the stub of sceKernelGetTLSAddr 
 app_memory_ranges               pass
 app_start_free                  fail     # the memory an app has taken at its start, besides its code, data, heap, stack and TLS, is under 0x313000
 append_descriptors              pass
-appmgr_app_data_mount           fail     # mount id 101 is refused, a second mount gives 0 and sceAppMgrUmount always gives 0
-appmgr_app_param_int            fail     # sceAppMgrAppParamGetInt returns 0 for every param and never writes out, no unknown or shell only errors
-appmgr_app_param_string         fail     # sceAppMgrAppParamGetString sizes, the NUL and the errors
+appmgr_app_data_mount           fail     # mount id 101 is refused, and the mounts have no random drive names
+appmgr_app_param_int            pass
+appmgr_app_param_string         pass
 appmgr_convert_vs0              fail     # the vs0 sys/external and data/external paths are copied, not turned into their drive names
 appmgr_get_app_state            pass
-appmgr_load_exec_checks         crash    # sceAppMgrLoadExec has no path checks, a NULL path throws a host exception
-appmgr_raw_path                 fail     # sceAppMgrGetRawPath only copies the path, no PD drive name for app0:, no size or length errors
-appmgr_save_data_mount_checks   fail     # save data mount and unmount do no checks and always succeed, no title ID or NULL block errors
-appmgr_save_data_param_sizes    fail     # save data mount and unmount ignore the size word and the NULL pointer and always succeed
-appmgr_system_event             crash    # sceAppMgrReceiveSystemEvent, then a host access past the guest's memory
+appmgr_load_exec_checks         pass
+appmgr_raw_path                 fail     # the path is copied, the mounts have no random drive names
+appmgr_save_data_mount_checks   pass
+appmgr_save_data_param_sizes    pass
+appmgr_system_event             pass
 async_cancel_queued             pass
 async_complete_cancel           pass
 async_dir_calls                 pass
@@ -34,12 +34,12 @@ async_open_read                 pass
 async_param_block               pass
 async_queue_order               pass
 atomics                         pass
-audioin_open                    fail     # audio input ports use other ids, the open checks of type, grain and rate and the input errors differ
-audioin_state                   fail     # the adopt calls without a port and the mic gain calls are not implemented
-audioout                        crash    # audio port size, rate and format checks, a NULL volume pointer
-audioout_release_ids            fail     # a release of an id that was never opened or is past the port ids gives 0x80260003
-audioout_threads                fail     # a port's config reads back 0 for its length, frequency and mode, and the rest count and output timing differ
-cache_mount                     fail     # sceAppUtilCacheMount's init and mount checks, cache0: before a mount
+audioin_open                    pass
+audioin_state                   pass
+audioout                        pass
+audioout_release_ids            pass
+audioout_threads                fail     # an output only waits for a part of the buffers before it, so the rest count and the time of three outputs differ
+cache_mount                     fail     # the Vita refuses the mount to an app that has no cache, which Vita3K can't tell from its param.sfo
 call_with_change_stack          pass
 callback                        pass
 callback_after_wake             skip     # threads ignore their core and priority, so whether the woken thread ran before the notify is a race
@@ -231,7 +231,7 @@ create_modes                    pass
 create_modes_system             pass
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
-ctrl_args_modes_samples         crash    # the pad calls take bad counts and ports, the sample time stamps are 0, and a NULL buffer crashes Vita3K
+ctrl_args_modes_samples         fail     # ports 2 to 4 give NO_DEVICE without the PS TV mode, the output is from a PS Vita TV
 delay                           pass
 delay_cb_early_return           pass
 delay_cb_one_yields             pass
@@ -325,7 +325,7 @@ fios_overlay02                  pass
 fios_overlay_resolve            pass
 fios_overlay_table              pass
 fios_path_normalize             pass
-format                          fail     # sceClibSnprintf with %#x and long arguments
+format                          fail     # the Vita prints wrong digits for some %e and %g values, and what it leaves of a cut text isn't known
 forvm_attr_refusal              pass
 forvm_dormant_no_vm_attr        pass
 forvm_suspend_core_handover     fail     # the ForVM suspend hands the core over in the wrong order between T and U
@@ -335,13 +335,13 @@ fpscr_flags_across_calls        fail     # the start handler sees an inexact fla
 get_pattern_null_unknown_uid    pass
 gxm_color_surface_init_checks   pass
 gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride, and with surface sync off by default no surface is written back to memory
-gxm_context_checks              fail     # the context create doesn't check the host memory and ring buffer sizes, and answers before initializing differently
-gxm_context_memory              fail     # sceGxmCreateContext checks no buffer size, alignment, mapping or NULL ring buffer
-gxm_context_slots               fail     # a 65th context is created, there is no limit of 64 and no error for the one past it
-gxm_deferred_callback_recorder  skip     # a VDM memory callback during B's draws runs as a call on A, the thread that began the command list, while A waits for B, so whether B hangs depends on whether its draws need a ring refill
-gxm_deferred_callback_threads   fail     # sceGxmBeginCommandList also calls the vertex and fragment memory callbacks
-gxm_deferred_ring_usage         fail     # the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
-gxm_deferred_ring_usage_more    fail     # the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
+gxm_context_checks              pass
+gxm_context_memory              pass
+gxm_context_slots               pass
+gxm_deferred_callback_recorder  pass
+gxm_deferred_callback_threads   pass
+gxm_deferred_ring_usage         fail     # the command list words are a host pointer, a draw without the default uniform reserve succeeds, and the bytes a list takes from the rings are not libgxm's
+gxm_deferred_ring_usage_more    fail     # the command list words are a host pointer, and the bytes a list takes from the rings are not libgxm's
 gxm_display_queue_finish_wait   pass
 gxm_driver_block_free           pass
 gxm_fragment_program_cache      pass
@@ -377,8 +377,8 @@ gxm_render_target_block_free    pass
 gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
 gxm_shader_patcher_memory       pass
-gxm_surface_memory              fail     # surface data alignment checks
-gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
+gxm_surface_memory              pass
+gxm_sync_objects                pass
 gxm_terminate_wait              pass
 gxm_terminate_wait_between      pass
 gxm_texture_data_alignment      pass
@@ -567,10 +567,10 @@ memblock_unit_size_small_or_odd pass
 memblock_user_shared_types      pass
 memblock_vaddr_paddr            pass
 misc_edges                      pass
-module_library_copies           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
-module_library_nolink           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
-module_library_partial_start    fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
-module_library_partial_stop     fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
+module_library_copies           pass
+module_library_nolink           pass
+module_library_partial_start    fail     # Vita3K unlinks the app's stub when the library's module goes, the Vita leaves it pointing at the unloaded code
+module_library_partial_stop     pass
 module_list_truncation          pass
 module_start_no_thread          fail     # there is no thread limit per process, so the threads for module start and stop are always made
 module_start_thread             pass
@@ -665,7 +665,7 @@ msgpipe_wake_time_left          pass
 msgpipe_zero_bytes              pass
 msgpipe_zero_bytes_callbacks    pass
 msgpipe_zero_pattern_wait       pass
-mspace                          fail     # sceClib memory space info
+mspace                          pass
 multi_events                    pass
 multi_events_and_delete         pass
 multi_events_and_pulse          pass
@@ -819,7 +819,7 @@ render_blend                    pass
 render_blend_precision          pass
 render_clear                    pass
 render_color_precision          pass
-render_command_list_twice       fail     # every pixel read back is 0, the deferred context's command lists draw nothing in the readback
+render_command_list_twice       fail     # the test reads the frame buffer, and with surface sync off by default no surface is written back to memory. It passes with surface sync on
 render_cull                     pass
 render_depth                    pass
 render_depth_precision          pass
@@ -859,7 +859,7 @@ rwlock_recursive_unlock_waiters pass
 rwlock_requeue_writers          pass
 rwlock_wake_counts              fail     # woken threads aren't READY before they run
 rwlock_wake_order               pass
-savedata_slot_id                fail     # save data slot ID range checks
+savedata_slot_id                fail     # sceAppUtilSaveDataSlotSearch gives 0x80100600 on the Vita for a reason that isn't known
 sdk_version_low_bits            pass
 self_lower_order                fail     # a thread that lowers itself doesn't go to the head of its new priority
 self_mask_change_busy_target    fail     # threads ignore their core, so a self affinity change onto a busy core returns at once
@@ -972,17 +972,17 @@ syscall_wait_blocks             pass
 syscall_wait_copy_back          pass
 sysmem_model_budget_unmap_calls pass
 sysmodule                       fail     # system modules don't load without firmware
-sysmodule_id_cut                fail     # sysmodule load and unload with arguments and flags succeed for ids and options that are refused
+sysmodule_id_cut                pass
 sysmodule_ids                   pass
 sysmodule_lock_during_start     fail     # libfiber doesn't load without firmware
 sysmodule_partial               fail     # the location modules don't load without firmware, and there is no thread limit per process
-sysmodule_with_arg_flags_before_id fail     # the WithArg load and unload ignore the flags word and check the module ID with other errors
-sysmodule_with_arg_refused_result fail     # a refused WithArg load or unload gives other errors and leaves the result word alone
+sysmodule_with_arg_flags_before_id pass
+sysmodule_with_arg_refused_result pass
 system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed, and an opened block has the address of its original
 system_font_free_budget         fail     # the system font blocks exist only when the font package is installed
 system_info                     fail     # the per-core counters stay 0, Vita3K counts neither thread switches nor idle time
 system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
-system_param_checks             crash    # the system param calls before sceAppUtilInit give 0, and a later case crashes Vita3K
+system_param_checks             pass
 system_time_direct              pass
 thread                          pass
 thread_call_states              fail     # a thread ready behind a gate reports RUNNING where the Vita reports READY
@@ -1184,7 +1184,7 @@ tls_slot5                       pass
 tls_slot_reads                  pass
 tls_stack_guard                 pass
 tls_start_slots                 pass
-touch_args_panel_state          fail     # the touch calls take a count of 0, the panel reserved bytes and the sampling state differ, and the time stamps are 0
+touch_args_panel_state          pass
 tty_excl_name_order             pass
 tty_open_names                  pass
 tty_write_lseek                 pass
