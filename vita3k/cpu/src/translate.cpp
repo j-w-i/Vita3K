@@ -17,6 +17,8 @@
 
 #include <cpu/impl/translate.h>
 
+#include <cpu/arm.h>
+
 #include <dynarmic/frontend/A32/a32_ir_emitter.h>
 #include <dynarmic/frontend/A32/a32_types.h>
 #include <dynarmic/ir/acc_type.h>
@@ -176,6 +178,31 @@ std::optional<SameRegister> decode_thumb_same_register(uint32_t instruction) {
     return SameRegister{ load, 1U << size_bits, sign_extend, both, bit(instruction, 9) ? offset : 0 - offset, bit(instruction, 10) };
 }
 
+constexpr bool matches(uint32_t instruction, uint32_t mask, uint32_t value) {
+    return (instruction & mask) == value;
+}
+
+// A preload, YIELD, WFE or SEV. They do nothing here, and Dynarmic would leave the guest code for each.
+bool is_hint(uint32_t instruction, bool thumb) {
+    if (thumb) {
+        return instruction == 0xBF10 || instruction == 0xBF20 || instruction == 0xBF40
+            || instruction == 0xF3AF8001 || instruction == 0xF3AF8002 || instruction == 0xF3AF8004
+            // PLD and PLDW with an offset up, down, in a register or from the PC
+            || matches(instruction, 0xFFD0F000, 0xF890F000) || matches(instruction, 0xFFD0FF00, 0xF810FC00)
+            || matches(instruction, 0xFFD0FFC0, 0xF810F000) || matches(instruction, 0xFF5FF000, 0xF81FF000)
+            // PLI the same way
+            || matches(instruction, 0xFFF0F000, 0xF990F000) || matches(instruction, 0xFFF0FF00, 0xF910FC00)
+            || matches(instruction, 0xFFF0FFC0, 0xF910F000) || matches(instruction, 0xFF7FF000, 0xF91FF000);
+    }
+    if (instruction >> 28 != 0xF) {
+        return matches(instruction, 0x0FFFFFFF, 0x0320F001) || matches(instruction, 0x0FFFFFFF, 0x0320F002)
+            || matches(instruction, 0x0FFFFFFF, 0x0320F004);
+    }
+    // PLD and PLDW, then PLI, with an offset in the instruction or in a register
+    return matches(instruction, 0xFF30F000, 0xF510F000) || matches(instruction, 0xFF30F010, 0xF710F000)
+        || matches(instruction, 0xFF70F000, 0xF450F000) || matches(instruction, 0xFF70F010, 0xF650F000);
+}
+
 void emit(const Exclusive &exclusive, const IR::U32 &address, IREmitter &ir) {
     if (exclusive.load) {
         switch (exclusive.size) {
@@ -228,9 +255,22 @@ void emit(const SameRegister &access, IREmitter &ir) {
     ir.SetRegister(access.both, written_back);
 }
 
+// Goes on after an instruction in a new block
+void end_block(IREmitter &ir, uint32_t instruction_size) {
+    ir.current_location = ir.current_location.AdvancePC(static_cast<int>(instruction_size)).AdvanceIT();
+    if (ir.current_location.SingleStepping())
+        ir.SetTerm(IR::Term::LinkBlock{ ir.current_location });
+    else
+        ir.SetTerm(IR::Term::LinkBlockFast{ ir.current_location });
+}
+
 } // namespace
 
 bool instruction(uint32_t instruction, bool thumb, IREmitter &ir, CheckAlignment check_alignment, uint64_t user) {
+    if (is_hint(instruction, thumb)) {
+        end_block(ir, thumb && !arm::is_thumb32(instruction) ? sizeof(uint16_t) : INSTRUCTION_SIZE);
+        return false;
+    }
     const Cond cond = thumb ? ir.current_location.IT().Cond() : static_cast<Cond>(bits(instruction, 28, 4));
     // In ARM code, NV marks other instructions
     if (cond == Cond::NV)
@@ -267,11 +307,7 @@ bool instruction(uint32_t instruction, bool thumb, IREmitter &ir, CheckAlignment
     } else {
         emit(*same_register, ir);
     }
-    ir.current_location = ir.current_location.AdvancePC(INSTRUCTION_SIZE).AdvanceIT();
-    if (ir.current_location.SingleStepping())
-        ir.SetTerm(IR::Term::LinkBlock{ ir.current_location });
-    else
-        ir.SetTerm(IR::Term::LinkBlockFast{ ir.current_location });
+    end_block(ir, INSTRUCTION_SIZE);
     return false;
 }
 

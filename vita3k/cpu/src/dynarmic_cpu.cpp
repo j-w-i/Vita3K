@@ -104,14 +104,26 @@ static constexpr Dynarmic::HaltReason HALT_STOP = Dynarmic::HaltReason::UserDefi
 static constexpr Dynarmic::HaltReason HALT_RETURN = Dynarmic::HaltReason::UserDefined2;
 static constexpr Dynarmic::HaltReason HALT_BREAKPOINT = Dynarmic::HaltReason::UserDefined3;
 static constexpr Dynarmic::HaltReason HALT_FAULT = Dynarmic::HaltReason::UserDefined4;
+// An instruction that Dynarmic gave to a callback is done, and the guest code goes on
+static constexpr Dynarmic::HaltReason HALT_RESUME = Dynarmic::HaltReason::UserDefined5;
 static constexpr Dynarmic::HaltReason HALT_IMPORT = Dynarmic::HaltReason::UserDefined8;
 
 class ArmDynarmicCallback : public Dynarmic::A32::UserCallbacks {
     DynarmicCPU &cpu;
+    // The FPSCR at an SVC or an exception, until the JIT returned
+    std::optional<uint32_t> fpscr;
 
 public:
     explicit ArmDynarmicCallback(DynarmicCPU &cpu)
         : cpu(cpu) {}
+
+    // The JIT leaves the guest's MXCSR before it calls CallSVC or ExceptionRaised, and once more when it
+    // returns. It then takes the host's for the guest's, so the guest would lose flush to zero, its
+    // rounding mode and its exception flags. Call it after each run.
+    void restore_fpscr() {
+        if (const std::optional<uint32_t> value = std::exchange(fpscr, std::nullopt))
+            cpu.jit->SetFpscr(*value);
+    }
 
     std::optional<std::uint32_t> MemoryReadCode(Dynarmic::A32::VAddr addr) override {
         if (cpu.log_mem)
@@ -307,6 +319,9 @@ public:
     }
 
     void ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception exception) override {
+        fpscr = cpu.jit->Fpscr();
+        // The guest's FPSCR only comes back through a new run
+        cpu.jit->HaltExecution(HALT_RESUME);
         switch (exception) {
         case Dynarmic::A32::Exception::Breakpoint:
             cpu.jit->HaltExecution(HALT_BREAKPOINT);
@@ -347,6 +362,7 @@ public:
     }
 
     void CallSVC(uint32_t number) override {
+        fpscr = cpu.jit->Fpscr();
         cpu.import_returns = number == (arm::ARM_SVC_RETURN & 0xFFFFFF);
         cpu.jit->HaltExecution(HALT_IMPORT);
     }
@@ -397,11 +413,15 @@ GuestExit DynarmicCPU::run(RunMode mode) {
     Dynarmic::HaltReason reason;
     if (step) {
         reason = jit->Step();
+        cb->restore_fpscr();
     } else {
-        // Run until the JIT stops for something other than a step or a cache invalidation
+        // Run until the JIT stops for something other than a step, a cache invalidation or an
+        // instruction that is done
+        constexpr Dynarmic::HaltReason goes_on = Dynarmic::HaltReason::Step | Dynarmic::HaltReason::CacheInvalidation | HALT_RESUME;
         do {
             reason = jit->Run();
-        } while (reason == Dynarmic::HaltReason::Step || reason == Dynarmic::HaltReason::CacheInvalidation);
+            cb->restore_fpscr();
+        } while (!(reason & ~goes_on));
     }
     // The NID is the word after the SVC and its return instruction. A stepped SVC reports the debugger stop with it.
     // A fault comes first, since the code up to an import ran on with the access left out
