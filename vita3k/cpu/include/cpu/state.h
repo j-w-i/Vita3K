@@ -151,3 +151,5 @@ CPUStatePtr init_cpu(bool cpu_opt, bool precise_faults, SceUID thread_id, std::s
 // The CPU state running on this host thread, for signal handlers
 void set_current_cpu_state(CPUState *state);
 CPUState *get_current_cpu_state();
+// Zeroes d registers of that CPU, for a kernel call whose own code uses them. Does nothing without one.
+void clear_current_d_regs(std::initializer_list<uint8_t> regs);

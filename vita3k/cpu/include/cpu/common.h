@@ -78,6 +78,8 @@ struct CallResult {
     uint8_t count = 0;
     // A float result, in s0 with its bits in regs[0]
     bool in_s0 = false;
+    // The call was a system call, whose return overwrites the registers that a call doesn't keep
+    bool syscall = false;
 };
 
 struct CPUContext {

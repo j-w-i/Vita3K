@@ -28,6 +28,10 @@
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceModulemgr);
 
+// The kernel exports these functions, so a call to one is a system call
+#undef EXPORT
+#define EXPORT SYSCALL_EXPORT
+
 // The size of the copy a module syscall makes of its path, with the terminator
 constexpr SceSize MODULE_PATH_SIZE = 0x400;
 

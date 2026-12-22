@@ -230,6 +230,7 @@ int ThreadState::start(SceSize arglen, const Ptr<void> argp) {
     // A start clears a callback notification and a signal left from before, which its end keeps
     callback_pending = false;
     signal_pending = false;
+    vm_context_written = false;
     vfp_area.init();
     // Each run starts at the priority and on the cores the thread was created with, and its TLS
     // shows them
@@ -411,6 +412,8 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
     // Whether this level's guest code last stopped right after a kernel call, which a ForVM hold
     // before its next guest code reports. Each level has its own, a nested call doesn't change it.
     bool after_kernel_call = from_kernel_call;
+    // The result of the last kernel call, until it is in the registers
+    std::optional<CallResult> result;
     while (true) {
         // Park until the thread runs: dormant between starts, or busy elsewhere for a call that
         // another host thread makes
@@ -427,6 +430,10 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         stop_for_holds(lock);
         if (exiting())
             return std::nullopt;
+        if (result) {
+            finish_call(*result);
+            result.reset();
+        }
         const bool step = step_requested;
 
         lock.unlock();
@@ -447,7 +454,7 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         // the abort handler, then the debugger's hold
         switch (exit.kind) {
         case GuestExit::Kind::import:
-            cpu->write_call_result(kernel.call_import(*cpu, exit.value, id));
+            result = kernel.call_import(*cpu, exit.value, id);
             cpu->clear_exclusive();
             after_kernel_call = true;
             break;
@@ -470,9 +477,20 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
             break;
         }
         // A host fault on protected guest memory, in guest code or in the import's host code
-        if (const std::optional<Address> fault = cpu->take_abort())
+        if (const std::optional<Address> fault = cpu->take_abort()) {
+            // The handler runs after the call
+            if (result) {
+                finish_call(*result);
+                result.reset();
+            }
             dispatch_abort(*fault);
+        }
         lock.lock();
+        // A thread that a ForVM suspend holds shows the registers of its call until it goes on
+        if (result && vm_suspend_count == 0) {
+            finish_call(*result);
+            result.reset();
+        }
         if (debugger_stop)
             debugger_hold = true;
         if (exit.kind == GuestExit::Kind::returned)
@@ -540,6 +558,22 @@ std::optional<uint32_t> ThreadState::run_callback(Address fn, std::initializer_l
     cpu->set_tpidruro(tpidruro);
     tls_slot(TLS_VFP_EXCEPTION) = vfp_exception;
     return returned;
+}
+
+void ThreadState::finish_call(const CallResult &result) {
+    if (std::exchange(vm_context_written, false)) {
+        // A ForVM call writes the block the kernel saved at the start of the call, and the end of the call
+        // reads that block another way: r8 to r11 come from its first words, r4 gets the result, and r5 to
+        // r7 get words of the kernel
+        for (uint32_t i = 0; i < arm::AAPCS_ARG_REG_COUNT; i++)
+            cpu->set_reg(8 + i, cpu->get_reg(i));
+        cpu->set_reg(4, result.regs[0]);
+        for (uint8_t i = 5; i < 8; i++)
+            cpu->set_reg(i, 0);
+        cpu->write_call_result({ .regs = result.regs, .count = result.count, .in_s0 = result.in_s0, .syscall = true });
+        return;
+    }
+    cpu->write_call_result(result);
 }
 
 void ThreadState::dispatch_abort(Address fault_addr) {
@@ -880,6 +914,9 @@ SceUInt32 ThreadState::process_callbacks() {
         // The run keeps the callback listed and its UID valid
         ++cb.running_count;
         ++callback_depth;
+        // A ForVM suspend that holds the thread before the callback shows the registers of its call
+        stopped_after_kernel_call = true;
+        stop_for_holds(lock);
         lock.unlock();
         const std::optional<uint32_t> ret = run_callback(cb.cb_func.address(),
             { static_cast<uint32_t>(notification.notifier_id), notification.count, static_cast<uint32_t>(notification.arg), cb.userdata.address() });
@@ -1152,6 +1189,8 @@ SceInt32 ThreadState::set_vm_context(const SceKernelThreadCpuRegisterInfo *cpu_i
     CPUContext context = cpu->get_context();
     if (cpu_info) {
         std::ranges::copy(cpu_info->reg, context.cpu_registers.begin());
+        if (stopped_in_kernel_call())
+            vm_context_written = true;
         context.cpsr = (context.cpsr & SCE_KERNEL_VM_CONTEXT_CPSR_KEPT) | (cpu_info->cpsr & ~SCE_KERNEL_VM_CONTEXT_CPSR_KEPT);
         context.tpidrurw = cpu_info->tpidrurw;
         tls_slot(TLS_SP_TOP) = static_cast<int>(cpu_info->sb);

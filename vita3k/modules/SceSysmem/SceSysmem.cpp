@@ -40,6 +40,10 @@
 #include <algorithm>
 TRACY_MODULE_NAME(SceSysmem);
 
+// The kernel exports these functions, so a call to one is a system call
+#undef EXPORT
+#define EXPORT SYSCALL_EXPORT
+
 std::string to_debug_str(const MemState &mem, SceKernelMemBlockType type) {
     switch (type) {
     case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE: return "SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE";
@@ -156,6 +160,8 @@ EXPORT(SceUID, sceKernelAllocMemBlock, Ptr<const char> pName, SceKernelMemBlockT
     // A block refused for its name keeps its memory
     if (const SceInt32 error = open_block(emuenv.kernel, *state, *block))
         return RET_ERROR(error);
+    // The kernel's own code uses them
+    clear_current_d_regs({ 0, 1 });
     return (*block)->uid;
 }
 

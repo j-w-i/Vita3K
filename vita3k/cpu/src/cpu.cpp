@@ -69,6 +69,9 @@ void CPUContext::place_call(MemState &mem, Address fn, Address return_pc, std::i
     }
 }
 
+// What a system call leaves in the registers it neither keeps nor returns a result in
+static constexpr uint32_t SYSCALL_CLOBBER = 0xDEADBEEF;
+
 void CPUState::write_call_result(const CallResult &result) {
     if (result.in_s0) {
         set_float_reg(0, std::bit_cast<float>(result.regs[0]));
@@ -76,6 +79,21 @@ void CPUState::write_call_result(const CallResult &result) {
     }
     for (uint8_t i = 0; i < result.count; i++)
         set_reg(i, result.regs[i]);
+    if (!result.syscall)
+        return;
+    for (uint8_t i = std::max<uint8_t>(result.count, 1); i < arm::AAPCS_ARG_REG_COUNT; i++)
+        set_reg(i, SYSCALL_CLOBBER);
+    set_reg(arm::REG_IP, SYSCALL_CLOBBER);
+}
+
+void clear_current_d_regs(std::initializer_list<uint8_t> regs) {
+    CPUState *const cpu = get_current_cpu_state();
+    if (!cpu)
+        return;
+    for (const uint8_t reg : regs) {
+        cpu->set_float_reg(reg * 2, 0.f);
+        cpu->set_float_reg(reg * 2 + 1, 0.f);
+    }
 }
 
 uint32_t CPUState::stack_alloc(size_t size) {

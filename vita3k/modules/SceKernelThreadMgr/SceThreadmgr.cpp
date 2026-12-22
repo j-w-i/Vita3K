@@ -35,6 +35,10 @@
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceThreadmgr);
 
+// The kernel exports these functions, so a call to one is a system call
+#undef EXPORT
+#define EXPORT SYSCALL_EXPORT
+
 // The start of an info syscall. The user library passes the size of the info in a block, and that
 // many bytes of the info are copied in before the UID is looked up. A NULL info copies nothing.
 template <typename T>
@@ -586,6 +590,8 @@ EXPORT(SceInt32, _sceKernelGetCallbackInfo, SceUID callbackId, Ptr<SceKernelCall
     if (const SceInt32 error = copy_info_in(emuenv.mem, pInfo, pOpt, info, size))
         return RET_ERROR(error);
     const SceInt32 result = copy_info_out(emuenv.mem, pInfo, info, size, callback_info(emuenv.kernel, callbackId, pInfo, info));
+    if (result == SCE_KERNEL_OK)
+        clear_current_d_regs({ 0, 1 });
     return result < 0 ? RET_ERROR(result) : result;
 }
 
@@ -894,6 +900,8 @@ EXPORT(SceInt32, _sceKernelGetSemaInfo, SceUID semaId, Ptr<SceKernelSemaInfo> pI
     if (const SceInt32 error = copy_info_in(emuenv.mem, pInfo, pOpt, info, size))
         return RET_ERROR(error);
     const SceInt32 result = copy_info_out(emuenv.mem, pInfo, info, size, sema_info(emuenv.kernel, semaId, pInfo, info));
+    if (result == SCE_KERNEL_OK)
+        clear_current_d_regs({ 0, 1 });
     return result < 0 ? RET_ERROR(result) : result;
 }
 
@@ -1064,6 +1072,8 @@ EXPORT(SceInt32, _sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadIn
         return RET_ERROR(error);
     // 0 is the calling thread
     const SceInt32 result = copy_info_out(emuenv.mem, pInfo, info, size, thread_info(emuenv.kernel, threadId ? threadId : thread_id, pInfo, info));
+    if (result == SCE_KERNEL_OK)
+        clear_current_d_regs({ 0, 1, 16 });
     return result < 0 ? RET_ERROR(result) : result;
 }
 

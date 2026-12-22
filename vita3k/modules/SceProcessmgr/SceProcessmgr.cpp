@@ -26,6 +26,10 @@
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceProcessmgr);
 
+// The kernel exports these functions, so a call to one is a system call
+#undef EXPORT
+#define EXPORT SYSCALL_EXPORT
+
 template <>
 std::string to_debug_str<SceKernelPowerTickType>(const MemState &mem, SceKernelPowerTickType type) {
     switch (type) {
