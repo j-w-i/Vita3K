@@ -485,8 +485,11 @@ int PosixSocket::recv_packet(void *buf, unsigned int len, int flags, SceNetSocka
         res = recv(sock, reinterpret_cast<char *>(buf), len, posix_flags);
     } else {
         sockaddr addr{};
-        socklen_t addrlen = sizeof(addr);
-        res = recvfrom(sock, reinterpret_cast<char *>(buf), len, posix_flags, &addr, (fromlen && *fromlen <= sizeof(addr) ? reinterpret_cast<socklen_t *>(fromlen) : &addrlen));
+        const bool has_length = fromlen && *fromlen <= sizeof(addr);
+        socklen_t addrlen = has_length ? static_cast<socklen_t>(*fromlen) : sizeof(addr);
+        res = recvfrom(sock, reinterpret_cast<char *>(buf), len, posix_flags, &addr, &addrlen);
+        if (res >= 0 && has_length)
+            *fromlen = static_cast<unsigned int>(addrlen);
         if (res > 0)
             convertPosixSockaddrToSce(&addr, from);
     }
