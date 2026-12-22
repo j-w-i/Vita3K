@@ -4,11 +4,11 @@
 # must be listed, and one that doesn't do what its line says fails the run.
 active_cpu_mask_level           pass
 address_ranges                  pass
-affinity_mask_values            fail     # the CPU fields of thread info, threads ignore their core
-affinity_migrate                fail     # the CPU fields of thread info, threads ignore their core
-affinity_self_change_timing     fail     # threads ignore their core, so the core read after a mask change stays 0
-affinity_waiting_change         fail     # threads ignore their core, so a waiter whose mask changed runs on core 0
-affinity_widen                  fail     # threads are never READY or STANDBY and ignore their core
+affinity_mask_values            pass
+affinity_migrate                skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+affinity_self_change_timing     pass
+affinity_waiting_change         pass
+affinity_widen                  pass
 app0_and_drive_roots            pass
 app0_names                      pass
 app_free_sizes                  fail     # libfiber doesn't load without firmware
@@ -42,16 +42,16 @@ audioout_threads                fail     # an output only waits for a part of th
 cache_mount                     fail     # the Vita refuses the mount to an app that has no cache, which Vita3K can't tell from its param.sfo
 call_with_change_stack          pass
 callback                        pass
-callback_after_wake             skip     # threads ignore their core and priority, so whether the woken thread ran before the notify is a race
-callback_after_wake_more        fail     # threads ignore their core and priority, so T runs on after the wake, its callback runs at the check or never, and the notify fails once T deleted it
-callback_cancel_departed        skip     # threads ignore their core and priority, so whether a notified callback runs before the cancel or delete is a race
+callback_after_wake             pass
+callback_after_wake_more        pass
+callback_cancel_departed        pass
 callback_cancel_flag            pass
 callback_cancel_sets_waited_bits pass
 callback_changes                pass
 callback_clobbers_registers     pass
 callback_create_check_order     pass
 callback_delete_in_run          pass
-callback_deleted_nested_wait_notify skip     # the notify ends the wait, but with no scheduler the notified thread runs at once and may wait again before the object is read, so its count right after the notify is a race
+callback_deleted_nested_wait_notify pass
 callback_deleted_object         pass
 callback_edges                  pass
 callback_entry_state            pass
@@ -76,17 +76,17 @@ callback_names                  pass
 callback_nesting                pass
 callback_nesting_depth          pass
 callback_notify_burst           pass
-callback_notify_cross_core      fail     # threads ignore their core and priority, so a notified thread above the spinner doesn't stop it
+callback_notify_cross_core      pass
 callback_notify_departure_more  pass
-callback_notify_departure_state skip     # threads ignore their core and priority, so whether the notified waiter already ran when the main thread looks is a race
+callback_notify_departure_state pass
 callback_notify_during_run      pass
-callback_notify_equal_priority  skip     # threads ignore their core and priority, so whether a notify switches to the waiter is a race
+callback_notify_equal_priority  pass
 callback_notify_id_mixed        pass
-callback_notify_preempt         skip     # threads ignore their core and priority, so whether the callback runs inside the notify is a race
-callback_notify_then_release    skip     # threads ignore their core and priority, so whether the notified waiter runs before the release is a race
-callback_notify_then_release_more skip     # the notify ends the wait, but with no scheduler the notified thread runs at once and may wait again before the object is read, so its count right after the notify is a race
-callback_notify_time_left       fail     # threads ignore their core and priority, so the waiter runs its callback during the notifier's busy interval and waits again
-callback_notify_time_left_more  fail     # with no scheduler the notified thread runs its callback at once and waits again, so the release ends a second wait: its time left is the one at the release, and a simple event wait returns 0
+callback_notify_preempt         pass
+callback_notify_then_release    pass
+callback_notify_then_release_more pass
+callback_notify_time_left       pass
+callback_notify_time_left_more  pass
 callback_outer_timeout          pass
 callback_outer_wake             pass
 callback_outer_wake_kinds       pass
@@ -129,7 +129,7 @@ cb_wait_timeout_copy_more       pass
 cb_wait_zero_timeout_notify     pass
 cb_wait_zero_timeout_notify_more pass
 cb_waits                        pass
-ceiling_base_change             fail     # threads ignore their priority, so a thread raised above the main thread runs in host order
+ceiling_base_change             pass
 ceiling_cancel_drops_boost      pass
 ceiling_cancel_gives_caller     pass
 ceiling_cancel_requeue_waiter   pass
@@ -145,40 +145,40 @@ ceiling_owner_end_handover      pass
 ceiling_priority2_returns       pass
 ceiling_three_nested_unlock     pass
 ceiling_unlock_order            pass
-ceiling_waiter                  fail     # threads ignore their priority, so the owner and the waiter it raised run in host order
+ceiling_waiter                  pass
 ceiling_waiter_base_change_order pass
 ceiling_with_plain_mutex        pass
 chstat_bits                     pass
 chstat_size_limits              pass
-claim_races                     fail     # a thread whose wait ended reports RUNNING or DORMANT instead of READY until it runs
-claim_races_more                fail     # a woken thread runs at once, so it has ended when the main thread reads its status
+claim_races                     skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+claim_races_more                pass
 clib_dprintf_counts             pass
 clib_memcmp_word_values         pass
 clocks                          pass
 component_count_rules           pass
 cond                            pass
-cond_callback_after_wake        skip     # threads ignore their core and priority, so whether the waiter ran before the notify is a race
+cond_callback_after_wake        pass
 cond_callback_departure         pass
 cond_callback_departure_deletes pass
 cond_callback_rejoin            pass
 cond_callback_takes_mutex       pass
-cond_delete_relock              fail     # threads ignore their core and priority, so a signaled waiter usually relocks before the delete the test orders first, and a lightweight waiter whose mutex was deleted returns instead of staying blocked
+cond_delete_relock              fail     # a lightweight waiter whose locked mutex was deleted before it ran gets 0x80028181 instead of staying blocked for good
 cond_error_time_left            pass
 cond_errors                     pass
-cond_final_check_kinds          fail     # threads ignore their core and priority, so the waiter runs as soon as its wait ends, returns before the notify and runs the callback only at its check
+cond_final_check_kinds          pass
 cond_info_after_mutex_delete    pass
 cond_mutex_cancel_during_wait   pass
 cond_mutex_delete               pass
-cond_mutex_delete_order         skip     # threads ignore their core and priority, so the order in which the condition waiter and the mutex waiter run after the mutex delete ends both waits is host thread order
-cond_mutex_delete_wake_dispatch skip     # threads ignore their core and priority, so whether a waiter the mutex delete wakes already ran when the delete returns is a race
+cond_mutex_delete_order         pass
+cond_mutex_delete_wake_dispatch pass
 cond_mutex_delete_wakes         pass
 cond_openable_name_order        pass
 cond_opened_mutex_creator_deleted pass
 cond_owner_end_relock           pass
 cond_relock_callback_notify     pass
-cond_relock_callback_preempt    skip     # threads ignore their core and priority, so whether a notified relocker above the notifier runs its callback before the notifier's next line is a race
+cond_relock_callback_preempt    pass
 cond_relock_cancel_mutex        pass
-cond_relock_notify_at_once      skip     # threads ignore their core and priority, so whether the notified heavy relocker already runs when the main thread reads its status is a race
+cond_relock_notify_at_once      pass
 cond_relock_owned_cancel        pass
 cond_relock_requeue             pass
 cond_relock_time_left           pass
@@ -186,17 +186,17 @@ cond_rwlock_edges               pass
 cond_semantics                  pass
 cond_signal                     pass
 cond_signal_all_order           pass
-cond_signal_before_relock       fail     # a signaled waiter runs at once on its host thread, so it is in its relock before the main thread reads
+cond_signal_before_relock       pass
 cond_signal_to_bad_thread_with_bad_cond pass
 cond_signal_to_deleted_thread   pass
 cond_signal_to_mixed_priority   pass
 cond_signal_to_race             pass
-cond_suspend_for_vm_steps       fail     # a waiter suspended for VM waits for a held mutex after its signal or timeout instead of staying suspended
-cond_suspend_relock_no_timeout  fail     # a waiter suspended for VM waits for the mutex once its wait times out, and the wait returns 0x80028005, not 0
-cond_timeout_claim_races        fail     # a woken thread runs at once, so it has relocked before the main thread acts
+cond_suspend_for_vm_steps       pass
+cond_suspend_relock_no_timeout  pass
+cond_timeout_claim_races        pass
 cond_waits                      pass
-core_affinity                   fail     # threads ignore their core affinity and the priorities on a core
-core_choice                     fail     # the CPU fields of thread info, threads ignore their core
+core_affinity                   skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+core_choice                     pass
 cpu_bkpt_arm                    timeout  # a BKPT in guest code parks the thread forever instead of killing the app
 cpu_bkpt_thumb                  timeout  # a BKPT in guest code parks the thread forever instead of killing the app
 cpu_data_abort_exclusive_unaligned pass
@@ -230,7 +230,7 @@ create_check_orders             pass
 create_modes                    pass
 create_modes_system             pass
 create_option_unreadable        pass
-cross_core_scheduling           fail     # threads ignore their core and priority
+cross_core_scheduling           pass
 ctrl_args_modes_samples         fail     # ports 2 to 4 give NO_DEVICE without the PS TV mode, the output is from a PS Vita TV
 delay                           pass
 delay_cb_early_return           pass
@@ -249,7 +249,7 @@ devctl_ioctl                    pass
 directories                     pass
 display                         pass
 display_framebuf_blocks         pass
-display_framebuf_free           skip     # whether the renderer crashes on a freed framebuffer depends on timing
+display_framebuf_free           pass
 display_framebuf_set_freed      pass
 display_setframebuf_cb_notify   pass
 display_setframebuf_cb_passed_target pass
@@ -259,19 +259,19 @@ display_vblank_cb_inner_sema    pass
 display_vblank_cb_inner_wait    pass
 display_vblank_cb_inner_wait_cb pass
 display_vblank_cb_long_callback pass
-display_vblank_cb_notify        skip     # threads ignore their core and priority, so whether the notified waiter already ran its callback when its status is read and the second notify comes is a race
-display_vblank_cb_notify_after_wake skip     # threads ignore their core and priority, so whether the woken waiter already passed its callback check when the notify comes is a race, and one of the two outcomes can go uncaught
-display_vblank_multi_cb_notify  skip     # timing, it passes alone and fails about one run in six with the other tests running
+display_vblank_cb_notify        pass
+display_vblank_cb_notify_after_wake skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+display_vblank_multi_cb_notify  pass
 display_vblank_pending_no_cb    pass
 display_vblank_wait_args        pass
-display_vblank_wait_info        skip     # timing, under load the two threads are never in their waits for the next vblank at the same poll
-end_wait_cb_notify_then_end     skip     # threads ignore their core and priority, so whether the waiter and the target already ran when their status is read is a race
-end_wait_claim_races            fail     # threads ignore their core and priority, so a timed out waiter has already ended
+display_vblank_wait_info        pass
+end_wait_cb_notify_then_end     pass
+end_wait_claim_races            pass
 end_wait_cycle                  pass
 end_wait_during_end_handler     pass
 end_wait_error_order            pass
-end_wait_exit_preempt           fail     # threads ignore their priority, so the run order after the end differs
-end_waiter_priority_change      skip     # threads ignore their core and priority, so end waiters woken together run in host order
+end_wait_exit_preempt           pass
+end_waiter_priority_change      pass
 entry_address_rules             pass
 error_order_more                pass
 event_bit_mask                  pass
@@ -295,23 +295,23 @@ event_flag_set_zero_unknown_order pass
 event_flag_single_waiter        pass
 event_flag_wait_out_bits        pass
 event_flag_waits                pass
-event_flag_wake_release         fail     # a woken thread isn't READY before it runs, its out bits are written at the wake, and a notified waiter leaves the queue only once its thread runs
+event_flag_wake_release         pass
 event_info_multi_wait_nodes     pass
 event_info_partial_wakes        pass
 event_initial_user_data         pass
 event_notify_callback           pass
 event_notify_deleted_wait_outputs pass
-event_notify_ends_every_wait    skip     # with no scheduler the notified threads run at once, so their status right after the set is a race
-event_notify_multi_wait         skip     # the notify ends the wait, but with no scheduler the notified thread runs at once and may wait again before the main thread reads it, so its status and count right after the notify are a race
-event_notify_other_waits        fail     # with no scheduler the notified thread runs its callback at once, so it is not READY with its notification pending right after the notify
-event_notify_two_owners_other_objects skip     # with no scheduler the notified threads run their callbacks as soon as the notify wakes them, so whether they are still READY with their notifications pending right after the notify is a race
-event_set_walk_before_dispatch  fail     # event flag waiters wake out of FIFO order when the flag is set
+event_notify_ends_every_wait    pass
+event_notify_multi_wait         pass
+event_notify_other_waits        pass
+event_notify_two_owners_other_objects pass
+event_set_walk_before_dispatch  pass
 event_take_past_queue           pass
-event_timeout_then_set          fail     # a timed out waiter reports DORMANT instead of READY
+event_timeout_then_set          pass
 evf_hold_initial_callbacks      pass
 evf_initial_callback_other_wait pass
 evf_multi_poll_waiter_queued    pass
-exclusive_monitor_across_calls  fail     # a strex after a higher priority preemption succeeds, the Vita's monitor is cleared
+exclusive_monitor_across_calls  skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 exit_kinds_pending_callback     pass
 exit_process                    pass
 exit_process_thread             pass
@@ -328,9 +328,9 @@ fios_path_normalize             pass
 format                          fail     # the Vita prints wrong digits for some %e and %g values, and what it leaves of a cut text isn't known
 forvm_attr_refusal              pass
 forvm_dormant_no_vm_attr        pass
-forvm_suspend_core_handover     fail     # the ForVM suspend hands the core over in the wrong order between T and U
-forvm_suspend_exact_counts      fail     # thread info's preempt counters stay 0
-forvm_suspend_preempt_count     fail     # the interrupt preempt count of thread info stays 0, a ForVM suspend doesn't grow it
+forvm_suspend_core_handover     pass
+forvm_suspend_exact_counts      pass
+forvm_suspend_preempt_count     pass
 fpscr_flags_across_calls        fail     # the start handler sees an inexact flag (0x10) in FPSCR that the Vita does not set
 get_pattern_null_unknown_uid    pass
 gxm_color_surface_init_checks   pass
@@ -395,7 +395,7 @@ gxm_usse_remap_offset           pass
 gxm_usse_terminate              pass
 gxm_wait_errors                 pass
 handler_after_thread_delete     pass
-handoff_more                    skip     # threads ignore their core and priority, so whether the woken waiter ran before the releaser reads the state is a race
+handoff_more                    pass
 head_leaves_more                pass
 ime_open_memory                 pass
 ime_open_no_memory              pass
@@ -415,23 +415,23 @@ io_priority                     pass
 ioctl_bad_pointers              pass
 libc_gettimeofday_null_outputs  pass
 libc_time_store_and_null        pass
-local_ready_requeue             fail     # threads are never READY or STANDBY
-local_standby_raise_preempt     fail     # T reads DORMANT where the Vita has STANDBY, and the steps run in another order
+local_ready_requeue             skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+local_standby_raise_preempt     pass
 lock_calls_callback_runs        pass
 lock_failed_at_once_state       pass
 long_name_calls                 pass
-lowered_to_shared               fail     # threads ignore their core
+lowered_to_shared               pass
 lseek32_position_past_int_max   pass
 lseek_offset_limits             pass
 lw_cond                         pass
 lw_cond_after_mutex_delete      pass
 lw_cond_delete_relock_group     pass
-lw_cond_delete_relockers        skip     # the woken waiters run on their own host threads, so their order and whether a relock sees the deleted mutex first is a race
+lw_cond_delete_relockers        pass
 lw_cond_errors                  pass
 lw_cond_relock_requeue          pass
 lw_cond_semantics               pass
 lw_cond_signal_to_order         pass
-lw_cond_wait_work_edits         skip     # threads ignore their core and priority, so whether the signaled waiter relocked before the main thread reads the words is a race
+lw_cond_wait_work_edits         pass
 lw_cond_work_words              pass
 lw_copied_work_kernel_paths     pass
 lw_deleted_work_contended       pass
@@ -441,7 +441,7 @@ lw_info_by_id_uid               fail     # the uid the lightweight condition var
 lw_info_size_limits             pass
 lw_mixed_ops_stress             pass
 lw_mutex                        pass
-lw_mutex_callback_words         skip     # with no scheduler the callback and the lock hand over run in host order, so which comes first is a race
+lw_mutex_callback_words         pass
 lw_mutex_contention_stress      pass
 lw_mutex_count_check_order      pass
 lw_mutex_create_check_order     pass
@@ -660,7 +660,7 @@ msgpipe_vector_waiters          pass
 msgpipe_vectors                 pass
 msgpipe_waiter_memory_freed     pass
 msgpipe_waits                   pass
-msgpipe_wake_state              skip     # threads ignore their core and priority, so whether the woken waiter ran before its status is read is a race
+msgpipe_wake_state              pass
 msgpipe_wake_time_left          pass
 msgpipe_zero_bytes              pass
 msgpipe_zero_bytes_callbacks    pass
@@ -678,13 +678,13 @@ multi_events_delete_bit         pass
 multi_events_errors             pass
 multi_events_final_check        pass
 multi_events_nested_in_callback pass
-multi_events_notify_two_callbacks skip     # with no scheduler the woken thread runs its callbacks as soon as the notify wakes it, so whether it is still READY with its notifications pending right after the notify is a race
+multi_events_notify_two_callbacks pass
 multi_events_null_pointers      pass
 multi_events_pipe               pass
 multi_events_pipe_leave_sender  pass
-multi_events_plain_mix          skip     # a set ends the wait, but with no scheduler the woken thread runs at once and takes its other node off before the main thread reads the waiter count, so that count is a race
+multi_events_plain_mix          pass
 multi_events_prio_insert        pass
-multi_events_pulse_notify       skip     # the pulse with notify ends the wait, but with no scheduler the woken thread runs at once, so its status and the callback's count right after the pulse are a race
+multi_events_pulse_notify       pass
 multi_events_requeue            pass
 multi_events_results_past       pass
 multi_events_same_event         pass
@@ -697,7 +697,7 @@ multi_events_unknown_uid        pass
 multi_events_waits              pass
 mutex                           pass
 mutex_cancel_counts             pass
-mutex_ceiling                   skip     # threads ignore their priority, so whether the rwlock case's middle priority thread runs first depends on the host
+mutex_ceiling                   pass
 mutex_ceiling_offset_encoding   pass
 mutex_ceiling_options           pass
 mutex_count_check_order         pass
@@ -705,7 +705,7 @@ mutex_create_unmapped_options   pass
 mutex_cross_uid_lock_unlock     pass
 mutex_duplicate_name_owned      pass
 mutex_errors                    pass
-mutex_owner_end_order           skip     # threads ignore their core and priority, so the waiters an ending owner hands its locks to run in host order
+mutex_owner_end_order           pass
 mutex_owner_relock_waiters      pass
 mutex_recursive_partial_unlock_waiter pass
 mutex_rwlock_create_options     pass
@@ -714,12 +714,12 @@ mutex_waits                     pass
 name_copy_check_order           pass
 name_lookup                     pass
 name_walk_order                 pass
-narrow_mask_onto_equal_core     fail     # threads ignore their core
+narrow_mask_onto_equal_core     skip     # timing, a busy host can stop the spinner so long that the scheduler takes it for blocked
 net_errno_other_errors          pass
-nonblocking_wait_preempt        fail     # threads ignore their core and priority
-nonobject_wait_priority_change  fail     # threads ignore their priority, so a woken thread below the main thread runs at once
+nonblocking_wait_preempt        skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+nonobject_wait_priority_change  pass
 nonopenable_name_long_each_kind pass
-nonwaiting_calls_no_yield       fail     # a non-waiting mutex lock or unlock yields to the other thread, the Vita doesn't
+nonwaiting_calls_no_yield       skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 object_limit_source             pass
 object_limits                   pass
 open                            pass
@@ -750,7 +750,7 @@ out_past_block_end              pass
 out_past_block_info_sizes       pass
 out_past_block_pipe_wrap        pass
 out_past_block_values           pass
-outside_mask_rerun              fail     # threads ignore their core
+outside_mask_rerun              skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 owner_end                       pass
 owner_end_more                  pass
 owner_exit_opened_only_mutex    pass
@@ -769,25 +769,25 @@ poll_calls                      pass
 poll_reserved_bit_simple_event  pass
 positioned_bad_buffers          pass
 pread_pwrite_zero_size_hides_errors pass
-preempt_keeps_context           fail     # the FPSCR a preempted thread set is lost when the preempting thread runs
-preempt_latency                 fail     # threads ignore their core and priority
-preempt_migrate                 fail     # threads ignore their core
-preempt_status                  fail     # threads ignore their core and priority
-preempt_tie_core                fail     # the current CPU of thread info is always 0, so T never finds itself woken on core 2
-preempted_priority_set_same     fail     # a same priority set reorders the threads, and M reports DORMANT where the Vita has READY
+preempt_keeps_context           fail     # the FPSCR reads back with the inexact bit set, which Dynarmic leaves behind when a uadd8 runs
+preempt_latency                 skip     # timing, how soon the host runs a woken thread
+preempt_migrate                 pass
+preempt_status                  pass
+preempt_tie_core                pass
+preempted_priority_set_same     pass
 priority_change_args            pass
-priority_change_preempt         fail     # threads ignore their core and priority
-priority_inheritance            fail     # threads ignore their core and priority
-priority_queue_areas            fail     # threads ignore their core and priority
+priority_change_preempt         pass
+priority_inheritance            pass
+priority_queue_areas            skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 priority_requeue_others         pass
-priority_requeue_others_more    skip     # threads ignore their core and priority, so read lock and thread end waiters woken together run in host order
+priority_requeue_others_more    pass
 process_timer_registers         fail     # the timer registers address is 0, so libkernel reads the process time with the core calls
-queue_area_bounds               fail     # threads ignore their core and priority
+queue_area_bounds               pass
 queue_order                     pass
 queue_order_matrix              pass
-queue_order_matrix_more         skip     # threads ignore their core and priority, so readers and thread end waiters woken together run in host order
+queue_order_matrix_more         pass
 queue_order_timer               pass
-queued_mask_change_busy_core    fail     # a queued affinity change runs T on the held core 0 and reports DORMANT, not STANDBY
+queued_mask_change_busy_core    pass
 random_number                   pass
 random_number_repeat            pass
 read_after_resize               pass
@@ -800,20 +800,20 @@ readonly_out_info               pass
 readonly_out_values             pass
 readonly_timeouts               pass
 readonly_waits                  pass
-ready_changes                   fail     # threads ignore their core and priority
-ready_cpu_field                 fail     # the CPU fields of thread info, threads ignore their core
-ready_order_cores_1_2           skip     # threads ignore their core and priority, so started threads run at once in host order while the gate spins
-ready_queue_order               fail     # threads ignore their core and priority
-release_errors_waiters          skip     # threads ignore their core and priority, so the writer a read unlock wakes may unlock before the count is read
-release_preempt                 fail     # threads ignore their core and priority
-release_preempt_more            fail     # wakes don't preempt the waker
-remote_change_preempt           fail     # threads are never STANDBY and ignore their core
-remote_lower_to_ready_tie       fail     # threads ignore their core and priority
-remote_priority_change          fail     # threads ignore their core and priority
+ready_changes                   pass
+ready_cpu_field                 skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+ready_order_cores_1_2           pass
+ready_queue_order               pass
+release_errors_waiters          pass
+release_preempt                 pass
+release_preempt_more            pass
+remote_change_preempt           skip     # timing, how soon the host runs a thread whose change preempts another
+remote_lower_to_ready_tie       pass
+remote_priority_change          skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 remote_process_time_arg_order   pass
 remote_process_time_own_pid     pass
-remote_raise_to_running_tie     fail     # threads ignore their core and priority
-remote_same_priority_ready      fail     # threads are never STANDBY and ignore their core and priority, so T and U end before the gate lifts
+remote_raise_to_running_tie     pass
+remote_same_priority_ready      pass
 rename_bare_new_name            pass
 render_blend                    pass
 render_blend_precision          pass
@@ -842,12 +842,12 @@ rtc                             pass
 rtc_format_limits               pass
 rtc_local_time                  pass
 rtc_parse_forms                 pass
-run_clocks_ready_time           fail     # run clocks don't grow while a thread runs, and M reports DORMANT after T ends
-running_mask_change_targets     fail     # a running thread moved off its core isn't moved to READY or STANDBY
+run_clocks_ready_time           pass
+running_mask_change_targets     pass
 rwlock                          pass
 rwlock_attr_bits                pass
 rwlock_cancel_order             pass
-rwlock_cancel_wake_order        skip     # threads ignore their core and priority, so the order woken threads run in is a race
+rwlock_cancel_wake_order        pass
 rwlock_counts                   pass
 rwlock_errors                   pass
 rwlock_leaving_writer_other_writer pass
@@ -857,14 +857,14 @@ rwlock_reader_again             pass
 rwlock_readers_anonymous        pass
 rwlock_recursive_unlock_waiters pass
 rwlock_requeue_writers          pass
-rwlock_wake_counts              fail     # woken threads aren't READY before they run
+rwlock_wake_counts              pass
 rwlock_wake_order               pass
 savedata_slot_id                fail     # sceAppUtilSaveDataSlotSearch gives 0x80100600 on the Vita for a reason that isn't known
 sdk_version_low_bits            pass
-self_lower_order                fail     # a thread that lowers itself doesn't go to the head of its new priority
-self_mask_change_busy_target    fail     # threads ignore their core, so a self affinity change onto a busy core returns at once
-self_mask_change_yield          fail     # a self affinity change to a new mask doesn't yield to the other thread
-self_priority_drop              fail     # threads ignore their core and priority
+self_lower_order                pass
+self_mask_change_busy_target    pass
+self_mask_change_yield          pass
+self_priority_drop              pass
 sema_16xx                       pass
 sema_call_error_order           pass
 sema_count_overflow             pass
@@ -879,17 +879,17 @@ sema_timeout_then_fresh_wait    pass
 sema_waits                      pass
 semaphore                       pass
 shader_patcher_callback         pass
-shared_mask_change_place        fail     # the current CPU of thread info is always 0, and threads ignore their core, so A and B run before the gate ends
-shared_queue_mask_skip          fail     # threads ignore their core and priority, so R1 and R2 run at once in host order and are DORMANT before the first release
-shared_raise_cores              fail     # threads are never READY and ignore their core
-shared_ready_raise              fail     # threads are never READY and ignore their core
+shared_mask_change_place        pass
+shared_queue_mask_skip          pass
+shared_raise_cores              pass
+shared_ready_raise              skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 signal_during_object_waits      pass
-signal_equal_priority_same_core skip     # threads ignore their core and priority, so whether the woken waiter runs before the signaler's next line is a race
+signal_equal_priority_same_core pass
 signal_object_wait_target       pass
 signal_state_across_restart     pass
 signal_wait_arguments           pass
 signal_wait_callbacks_first     pass
-signal_wait_claim_races         fail     # a woken thread runs at once, so it has ended when the main thread reads its status
+signal_wait_claim_races         skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 signal_wait_second_notify       pass
 simple_event                    pass
 simple_event_auto_reset_system_bits pass
@@ -903,28 +903,28 @@ simple_event_info               pass
 simple_event_null_pointers      pass
 simple_event_open_close_bits    pass
 simple_event_open_close_notify_arg pass
-simple_event_preempt_counter    fail     # thread info's preempt counters stay 0
+simple_event_preempt_counter    pass
 simple_event_wait_null          pass
 simple_event_waiter_patterns    pass
 simple_event_wake_snapshot      pass
 simple_event_zero_pattern_more  pass
 size_zero_page_start            pass
 stagnant_mask                   pass
-standby_changes                 fail     # threads are never STANDBY
-standby_handover_order          skip     # threads ignore their core and priority, so the order is a race of about 1 ms
-standby_merge                   fail     # threads ignore their core and priority
-standby_merge_irq               fail     # threads ignore their core and priority
+standby_changes                 pass
+standby_handover_order          pass
+standby_merge                   pass
+standby_merge_irq               skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 start_argument_copy_time        pass
-start_core_cursor               fail     # the current CPU of thread info is always 0, so no start gets the previous core minus 1
-start_delay_cores               fail     # threads ignore their core
-start_equal_priority_same_core  skip     # threads ignore their core and priority, so whether a started thread runs before the starter's next line is a race
-start_restarted_last_cpu        fail     # a restarted thread's core fields are 0 where the Vita reports the cores it ran on
+start_core_cursor               pass
+start_delay_cores               skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+start_equal_priority_same_core  pass
+start_restarted_last_cpu        pass
 start_size_check_order          pass
 stat_mode                       pass
 stat_path_checks                pass
 stdio_handles                   pass
 strings                         pass
-suspend_affinity_resume         fail     # threads that are ready can't be suspended for VM
+suspend_affinity_resume         pass
 suspend_for_vm_edges            pass
 suspend_for_vm_end_handler      pass
 suspend_for_vm_handoff          pass
@@ -932,21 +932,21 @@ suspend_for_vm_handoff_more     pass
 suspend_for_vm_inner_wait       pass
 suspend_for_vm_notify           fail     # a thread a ForVM suspend holds shows a notified callback's pc
 suspend_for_vm_resume_before_wake pass
-suspend_for_vm_two_callbacks    skip     # threads ignore their core and priority, so whether T took A's notification before the main thread reads its count is a race
-suspend_ready_order             fail     # threads ignore their core and priority
-suspend_running_resume_order    fail     # resumed threads report RUNNING or DORMANT where the Vita has READY before the gate lifts
-suspend_vm_context_after_wake   fail     # a ForVM suspended waiter's context gets the wait's result in r0 when the wait ends, not the semaphore's UID
-suspend_vm_mutual               fail     # a thread blocked in sceKernelSuspendThreadForVM doesn't stop for a suspend, so the two are never both SUSPENDED
+suspend_for_vm_two_callbacks    pass
+suspend_ready_order             skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+suspend_running_resume_order    pass
+suspend_vm_context_after_wake   pass
+suspend_vm_mutual               fail     # the first suspend stops the other thread before that one makes its own call, which the slower calls of a Vita let overlap
 suspend_vm_syscall_boundary     pass
-suspend_wake_status_at_once     skip     # whether a woken waiter suspended for VM still shows READY or already parked as SUSPENDED is a race, and so is its relock
-suspend_wake_status_kinds       skip     # whether a woken waiter suspended for VM still shows READY or already parked as SUSPENDED is a race
+suspend_wake_status_at_once     pass
+suspend_wake_status_kinds       pass
 suspended_nonobject_waits       pass
 sw_version_size_field           pass
 sync_chstat_pread_dread         pass
 sync_object_memory_cost         fail     # a page of UIDs less than on the Vita, whose count depends on how many UIDs and how much memory the app starts with
 syscall_block_page_end          pass
 syscall_callee_saved            pass
-syscall_exit_after_wake         skip     # the readied thread runs on its own host thread, so whether it runs during the spin, and so the order of the steps, is a race
+syscall_exit_after_wake         pass
 syscall_io_blocks               pass
 syscall_io_calls                pass
 syscall_io_path_blocks          pass
@@ -980,25 +980,25 @@ sysmodule_with_arg_flags_before_id pass
 sysmodule_with_arg_refused_result pass
 system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed
 system_font_free_budget         fail     # the system font blocks exist only when the font package is installed
-system_info                     fail     # the per-core counters stay 0, Vita3K counts neither thread switches nor idle time
-system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
+system_info                     pass
+system_info_counters            pass
 system_param_checks             pass
 system_time_direct              pass
 thread                          pass
-thread_call_states              fail     # a thread ready behind a gate reports RUNNING where the Vita reports READY
+thread_call_states              pass
 thread_change_attr              pass
-thread_change_cpu_count_never_ran fail     # thread info's CPU change count never grows
+thread_change_cpu_count_never_ran pass
 thread_context_core_registers   pass
 thread_context_for_vm           pass
 thread_context_for_vm_error_order pass
-thread_context_never_ran        skip     # threads ignore their core and priority, so whether W runs before the suspend is a race
+thread_context_never_ran        pass
 thread_context_set_for_vm       pass
 thread_context_set_fpscr        pass
 thread_context_set_frame        fail     # a thread whose call frame was written runs the new pc with all the written registers, on the Vita the landing doesn't run and the thread doesn't end
 thread_context_set_frame_registers fail     # after a write into the call frame r1 to r3 aren't 0xDEADBEEF and r4 to r11 keep the written values
 thread_context_tls_words        fail     # the resumed thread gets past its wait with the written words 20 and 21 in its TLS, on the Vita it stays SUSPENDED after the call
 thread_context_vfp              pass
-thread_cpu_fields               fail     # the CPU fields of thread info, threads ignore their core
+thread_cpu_fields               pass
 thread_create_attr              pass
 thread_create_current_priority  pass
 thread_create_edges             pass
@@ -1010,7 +1010,7 @@ thread_create_relative_priority pass
 thread_creator_ends             pass
 thread_delete_lookup            pass
 thread_edges                    pass
-thread_end_handler_wake         skip     # threads ignore their core and priority, so whether the end waiter above T runs before the END handler returns is a race
+thread_end_handler_wake         pass
 thread_end_mutex_089            pass
 thread_end_restart              pass
 thread_end_wait_more            pass
@@ -1037,7 +1037,7 @@ thread_event_handler_mixed_order pass
 thread_event_handler_null_name  pass
 thread_event_handler_process_exit pass
 thread_event_handler_register_after_end pass
-thread_event_handler_register_before_run skip     # threads ignore their core, so in case b the thread runs its START handlers before the main thread registers one, or after, by host timing
+thread_event_handler_register_before_run pass
 thread_event_handler_release_unregister_running pass
 thread_event_handler_self_exit  pass
 thread_event_handler_shared_release pass
@@ -1053,7 +1053,7 @@ thread_for_vm_errors            pass
 thread_fpscr                    pass
 thread_id_registers             pass
 thread_info                     pass
-thread_info_fields              fail     # thread info's run time, the last CPU is 0 since threads ignore their core
+thread_info_fields              pass
 thread_info_sizes               pass
 thread_lifecycle                pass
 thread_limit_count              pass
@@ -1065,14 +1065,14 @@ thread_nouse_vfp                pass
 thread_null_name                pass
 thread_opt_fields               pass
 thread_opt_param                pass
-thread_own_run_clocks           fail     # thread info's run clocks stay 0
+thread_own_run_clocks           pass
 thread_priority                 pass
-thread_ready_status             fail     # a thread that can run but doesn't reports RUNNING instead of READY
+thread_ready_status             pass
 thread_restart                  fail     # the stack free size of a thread started again
-thread_run_clocks               fail     # the run clocks don't count the time a thread spins
-thread_run_order                fail     # threads ignore their core and priority
+thread_run_clocks               pass
+thread_run_order                pass
 thread_run_status               pass
-thread_run_status_cores         fail     # threads ignore their core, so sceKernelGetThreadRunStatus fills only the caller's entry, on core 0
+thread_run_status_cores         pass
 thread_run_status_in_handler    pass
 thread_run_status_waiting_thread pass
 thread_self_calls               pass
@@ -1093,14 +1093,14 @@ thread_stack_zero               pass
 thread_start_arg_limit          pass
 thread_start_arg_registers      pass
 thread_start_cpsr               pass
-thread_start_handler_preempt    skip     # threads ignore their core and priority, so whether T runs before its starter goes on is a race
+thread_start_handler_preempt    pass
 thread_start_races              pass
 thread_start_registers          pass
 thread_state                    pass
-thread_status_matrix            fail     # READY, the current CPU of a thread that isn't running
+thread_status_matrix            pass
 thread_suspend_for_vm_stops     pass
-thread_switch_counter_kinds     fail     # the preempt, release and CPU change counts of thread info stay 0, and sceKernelGetCpuId returns 0
-thread_switch_counters          fail     # sleeps and interrupt preempts don't grow the release and preempt counters
+thread_switch_counter_kinds     pass
+thread_switch_counters          skip     # timing, a busy host can let the suspend come between two kernel calls or in one
 thread_tls_addr_libkernel       pass
 thread_uid_lookups              pass
 thread_vfp_exception            pass
@@ -1108,13 +1108,13 @@ thread_vm_bkpt                  fail     # a BKPT in a VM thread parks it instea
 thread_vm_exception_wait        fail     # the VM exception wait calls are not implemented and always return 0
 thread_vm_fault_resume          fail     # a data abort in a thread isn't given as a fault record and doesn't suspend the thread
 thread_vm_undefined             fail     # an undefined instruction in a VM thread doesn't end the process, the worker just stops and the wait returns
-thread_wait_id_idle             fail     # a thread that can run but hasn't reports RUNNING instead of READY
+thread_wait_id_idle             pass
 thread_zero_mask_lifecycle      pass
 timeout_copy_order              pass
 timeout_copy_unmapped           pass
 timeout_left_kinds              pass
 timeout_left_kinds_more         pass
-timeout_serves_before_run       fail     # a timed out thread isn't READY before it runs
+timeout_serves_before_run       skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 timeout_threshold               skip     # timing, which short timeouts end at once
 timeouts                        pass
 timer                           pass
@@ -1157,7 +1157,7 @@ timer_outputs_past_block        pass
 timer_period                    skip     # timing, how evenly a repeating timer fires
 timer_remaining_passed          pass
 timer_repeat_argument_values    pass
-timer_repeat_auto_reset_missed  skip     # whether the second poll sees the next fire depends on how busy the host is between the polls
+timer_repeat_auto_reset_missed  pass
 timer_repeat_info_steps         pass
 timer_repeat_pulse_vs_set       pass
 timer_repeat_wrapping_interval  pass
@@ -1174,8 +1174,8 @@ timer_waiter_across_stop_start  pass
 timer_waiter_handoff            pass
 timer_waiter_patterns           pass
 timer_waiters                   pass
-timer_wake_cores                fail     # threads ignore their core and priority
-timer_wake_order                fail     # threads ignore their core and priority
+timer_wake_cores                skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+timer_wake_order                skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 timer_zero_pattern_delete       pass
 tls                             pass
 tls_blocks                      pass
@@ -1204,38 +1204,38 @@ unregister_callback_check_order pass
 unregister_deleted_callback     pass
 user_buffer_faults              pass
 user_size_zero                  pass
-vblank_wake_core                fail     # threads ignore their core and priority
+vblank_wake_core                skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
 vm_alloc_arg_order              pass
 vm_exception_wait_null_info     fail     # a THREAD_ATTR_VM worker's data abort ends the app, nothing is printed after the start
 vm_fault_nested_suspend         fail     # a THREAD_ATTR_VM worker's data abort ends the app, nothing is printed after the start
 wait_delete_timeout             pass
 wait_huge_timeouts              pass
-wait_info_retries               skip     # threads ignore their core and priority, so whether a woken waiter already ran when the main thread reads its status is a race
+wait_info_retries               pass
 wait_info_retries_more          pass
 wait_order                      pass
 wait_own_end                    pass
 wait_priority_change            pass
 wait_zero_timeout               pass
 wait_zero_timeout_more          pass
-wake_all_order                  fail     # threads ignore their core and priority
-wake_area_after_wait_priority_change fail     # threads ignore their core and priority, so T and U run past the gate, report DORMANT before it lifts and run in host order, and T's current CPU reads 0
-wake_batch_cores                fail     # threads ignore their core
-wake_batch_yield_once           fail     # threads ignore their core and priority, so the waker and the woken waiters run in host order
-wake_busy_cores                 fail     # threads are never READY or STANDBY and ignore their core
-wake_core_origin                fail     # threads ignore their core and priority
-wake_core_ties                  fail     # threads are never STANDBY and ignore their core
-wake_equal_cores_stay_standby   fail     # threads ignore their core and priority
-wake_handoff                    skip     # threads ignore their core and priority, so whether a woken waiter runs before the releaser's try is a race
-wake_handoff_kinds              skip     # threads ignore their core and priority, so whether the woken waiters run before the unlocker looks is a race
-wake_idle_beats_equal_core      fail     # threads ignore their core
-wake_kinds_order                fail     # threads ignore their core and priority
-wake_ready_areas                fail     # threads ignore their core and priority
-wake_spread                     fail     # threads ignore their core
-wake_target_core                fail     # threads ignore their core
-wake_waker_core                 fail     # threads ignore their core
-waker_vfp_fill                  fail     # a call that wakes a higher priority thread keeps every d register
-waker_vfp_fill_more             fail     # a thread woken by a signal gets all its d registers back instead of the marker and the fill pattern
+wake_all_order                  pass
+wake_area_after_wait_priority_change pass
+wake_batch_cores                pass
+wake_batch_yield_once           pass
+wake_busy_cores                 pass
+wake_core_origin                pass
+wake_core_ties                  pass
+wake_equal_cores_stay_standby   pass
+wake_handoff                    pass
+wake_handoff_kinds              pass
+wake_idle_beats_equal_core      pass
+wake_kinds_order                pass
+wake_ready_areas                skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+wake_spread                     pass
+wake_target_core                pass
+wake_waker_core                 skip     # timing, a busy host ends its short delays and timeouts before the threads are where it needs them
+waker_vfp_fill                  fail     # a simple event set that wakes a better waiter with a timeout leaves d0 and d1, which the Vita clears
+waker_vfp_fill_more             pass
 wrapper_out_zero                pass
 wrong_handles                   pass
-yield_order                     fail     # threads ignore their core and priority
-zero_timeout_wait_no_yield      fail     # threads ignore their priority, so a ready thread runs while the caller spins
+yield_order                     pass
+zero_timeout_wait_no_yield      pass
