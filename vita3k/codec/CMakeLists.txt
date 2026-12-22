@@ -21,8 +21,10 @@ if(NOT ANDROID)
         codec-tests
         tests/bit_writer.h
         tests/h264_tests.cpp
+        tests/media.h
         tests/mjpeg_tests.cpp
         tests/mp3_tests.cpp
+        tests/player_tests.cpp
     )
 
     target_link_libraries(codec-tests PRIVATE codec ffmpeg googletest util)
